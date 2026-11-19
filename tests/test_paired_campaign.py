@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 
 from data_analysis.run_paired_campaign import (
     LOCAL_MODEL_TIERS,
+    CAMPAIGN_PROTOCOL_VERSION,
     MINIMUM_ATTEMPT_FREE_BYTES,
     MINIMUM_STARTUP_FREE_BYTES,
     PILOT_MAX_SCHEDULED_ATTEMPTS,
@@ -19,6 +20,7 @@ from data_analysis.run_paired_campaign import (
     _active_debug_phase_elapsed_s,
     _load_attempts,
     _attempt_disk_stop_reason,
+    _harness_hashes,
     _startup_disk_error,
     _storage_policy,
     _startup_minimum_free_bytes,
@@ -180,6 +182,9 @@ class PairedCampaignTests(unittest.TestCase):
         self.assertEqual(report["cost_recording_incomplete_attempts"], 1)
         self.assertFalse(report["recorded_provider_cost_complete"])
         self.assertIn("incomplete attempt costs: 1", markdown)
+    def test_campaign_resume_fingerprint_separates_protocol_from_driver_plumbing(self):
+        self.assertEqual(CAMPAIGN_PROTOCOL_VERSION, "paired-debug-v1")
+        self.assertNotIn("data_analysis/run_paired_campaign.py", _harness_hashes())
 
     def test_storage_guard_enforces_startup_and_between_attempt_floors(self):
         self.assertIsNone(_startup_disk_error(MINIMUM_STARTUP_FREE_BYTES))
