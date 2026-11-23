@@ -50,7 +50,12 @@ PILOT_MAX_SCHEDULED_ATTEMPTS = 18
 
 LOCAL_MODEL_TIERS = {
     "gemma4:e4b-it-q4_K_M": {"tier": "8GB", "target_vram_bytes": 8 * 1024**3},
+    "gemma4:e4b-it-qat": {"tier": "8GB", "target_vram_bytes": 8 * 1024**3},
+    "ministral-3:3b-instruct-2512-q4_K_M": {"tier": "8GB", "target_vram_bytes": 8 * 1024**3},
     "qwen3.5:9b-q4_K_M": {"tier": "12GB", "target_vram_bytes": 12 * 1024**3},
+    "gemma4:12b-it-qat": {"tier": "12GB", "target_vram_bytes": 12 * 1024**3},
+    "ministral-3:8b-instruct-2512-q4_K_M": {"tier": "12GB", "target_vram_bytes": 12 * 1024**3},
+    "ministral-3:14b-instruct-2512-q4_K_M": {"tier": "16GB", "target_vram_bytes": 16 * 1024**3},
 }
 LOCAL_MODEL_CONTEXT_TOKENS = 8192
 

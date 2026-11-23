@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from data_analysis.run_paired_campaign import (
+    LOCAL_MODEL_TIERS,
     MINIMUM_ATTEMPT_FREE_BYTES,
     MINIMUM_STARTUP_FREE_BYTES,
     PILOT_MAX_SCHEDULED_ATTEMPTS,
@@ -32,6 +33,19 @@ from data_analysis.run_paired_campaign import (
 
 
 class PairedCampaignTests(unittest.TestCase):
+    def test_local_screen_models_are_assigned_to_consumer_vram_tiers(self):
+        expected = {
+            "gemma4:e4b-it-qat": "8GB",
+            "ministral-3:3b-instruct-2512-q4_K_M": "8GB",
+            "gemma4:12b-it-qat": "12GB",
+            "ministral-3:8b-instruct-2512-q4_K_M": "12GB",
+            "ministral-3:14b-instruct-2512-q4_K_M": "16GB",
+        }
+        for model, tier in expected.items():
+            with self.subTest(model=model):
+                self.assertEqual(LOCAL_MODEL_TIERS[model]["tier"], tier)
+                self.assertEqual(LOCAL_MODEL_TIERS[model]["target_vram_bytes"], int(tier[:-2]) * 1024**3)
+
     def test_debug_agent_timeout_requires_primary_ground_truth_and_clean_teardown_to_continue(self):
         summary = {
             "status": "ERROR",
