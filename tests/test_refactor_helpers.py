@@ -233,7 +233,7 @@ class RuntimeConfigTests(unittest.TestCase):
         with patch.dict(os.environ, {"OPENAI_API_KEY": "test-key"}, clear=False), patch(
             "runtime_config.importlib.import_module", side_effect=fake_import
         ):
-            for model_name in ("gpt-6-luna", "gpt-6.2-sol", "gpt-6.2-astra"):
+            for model_name in ("gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra"):
                 runtime_config.build_chat_model(model_name)
                 self.assertEqual(captured["id"], model_name)
 
