@@ -14,6 +14,7 @@ import { labOf } from "@/data/models";
 import { caseFamily, humanize } from "@/lib/cases";
 import { buildConfigs, caseOutcome, techniqueLabel } from "@/lib/explore";
 import { compact, count, duration, pct, runDate, usd } from "@/lib/format";
+import { verificationAgreement } from "@/lib/verdict";
 import { KpiStrip } from "./ModelDetail";
 
 const rowCost = (row: CaseRow) => {
@@ -26,8 +27,9 @@ const rowTokens = (row: CaseRow) => {
 };
 
 function Verifier({ row }: { row: CaseRow }) {
-  if (row.verified === null || row.ground_truth_passed === null) return <span className="text-fg-3">—</span>;
-  const agrees = row.verified === row.ground_truth_passed;
+  const agreement = verificationAgreement(row);
+  if (agreement === "Unknown") return <span className="text-fg-3">—</span>;
+  const agrees = agreement === "Agrees";
   return (
     <Tip content={`Verifier judged the repair ${row.verified ? "successful" : "unsuccessful"}. Ground Truth ${row.ground_truth_passed ? "passed" : "failed"}.`}>
       <span className={clsx("text-[12.5px]", agrees ? "text-fg-2" : "text-warn")}>{agrees ? "Agrees" : "Disagrees"}</span>
