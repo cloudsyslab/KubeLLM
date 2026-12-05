@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import fcntl
 import hashlib
 import json
 import os
@@ -12,6 +13,7 @@ import statistics
 import sys
 import time
 from collections import defaultdict
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -317,11 +319,14 @@ def _event_states(events: list[dict]) -> tuple[dict[str, dict], dict[str, int]]:
 
 def _summary(events: list[dict], config: dict, registry: dict) -> dict:
     attempts = [x for x in events if x.get("event") == "attempt_finished"]
+    latest_by_slot = {row["slot_id"]: row for row in attempts}
+    states, _ = _event_states(events)
+    latest = [row for slot, row in latest_by_slot.items() if states.get(slot, {}).get("state") == "finished"]
     model_meta = {x["id"]: x for x in registry["models"]}
     grouped: dict[tuple[str, str], list[dict]] = defaultdict(list)
     by_model: dict[str, list[dict]] = defaultdict(list)
     by_category: dict[str, list[dict]] = defaultdict(list)
-    for row in attempts:
+    for row in latest:
         grouped[(row["model"], row["category"])].append(row)
         by_model[row["model"]].append(row)
         by_category[row["category"]].append(row)
@@ -336,6 +341,7 @@ def _summary(events: list[dict], config: dict, registry: dict) -> dict:
             return round(statistics.mean(values), 4) if values else None
         return {
             "scheduled_attempts": len(rows),
+            "recorded_slots": len(rows),
             "completed_inference_attempts": len(completed),
             "incomplete_responses": sum(x.get("status") == "incomplete_response" for x in completed),
             "request_errors_unknown": len(rows) - len(completed),
@@ -373,16 +379,19 @@ def _summary(events: list[dict], config: dict, registry: dict) -> dict:
         "created_at_utc": datetime.now(timezone.utc).isoformat(),
         "configuration": config,
         "attempt_count": len(attempts),
-        "task_success_count": sum(x.get("task_success") is True for x in attempts),
-        "request_error_count": sum(x.get("status") == "request_error" for x in attempts),
-        "tool_enabled_attempts": sum(x.get("category") in TOOL_CATEGORIES for x in attempts),
-        "tool_enabled_completed_responses": sum(x.get("category") in TOOL_CATEGORIES and x.get("status") in {"completed", "incomplete_response"} for x in attempts),
-        "tool_enabled_request_errors": sum(x.get("category") in TOOL_CATEGORIES and x.get("status") == "request_error" for x in attempts),
-        "tool_enabled_exact_paths": sum(x.get("category") in TOOL_CATEGORIES and x.get("status") in {"completed", "incomplete_response"} and x.get("tool_path_exact") is True for x in attempts),
-        "tool_enabled_paths_completed": sum(x.get("category") in TOOL_CATEGORIES and x.get("status") in {"completed", "incomplete_response"} and x.get("tool_path_completed") is True for x in attempts),
-        "tool_enabled_unexpected_calls": sum(int(x.get("unexpected_tool_call_count") or 0) for x in attempts if x.get("category") in TOOL_CATEGORIES),
-        "tool_enabled_error_responses": sum(int(x.get("tool_error_response_count") or 0) for x in attempts if x.get("category") in TOOL_CATEGORIES),
-        "tool_enabled_recoveries": sum(x.get("recovered_after_tool_error") is True for x in attempts if x.get("category") in TOOL_CATEGORIES),
+        "recorded_slot_count": len(latest),
+        "retry_attempt_count": len(attempts) - len(latest_by_slot),
+        "aggregate_basis": "latest completed attempt per slot",
+        "task_success_count": sum(x.get("task_success") is True for x in latest),
+        "request_error_count": sum(x.get("status") == "request_error" for x in latest),
+        "tool_enabled_attempts": sum(x.get("category") in TOOL_CATEGORIES for x in latest),
+        "tool_enabled_completed_responses": sum(x.get("category") in TOOL_CATEGORIES and x.get("status") in {"completed", "incomplete_response"} for x in latest),
+        "tool_enabled_request_errors": sum(x.get("category") in TOOL_CATEGORIES and x.get("status") == "request_error" for x in latest),
+        "tool_enabled_exact_paths": sum(x.get("category") in TOOL_CATEGORIES and x.get("status") in {"completed", "incomplete_response"} and x.get("tool_path_exact") is True for x in latest),
+        "tool_enabled_paths_completed": sum(x.get("category") in TOOL_CATEGORIES and x.get("status") in {"completed", "incomplete_response"} and x.get("tool_path_completed") is True for x in latest),
+        "tool_enabled_unexpected_calls": sum(int(x.get("unexpected_tool_call_count") or 0) for x in latest if x.get("category") in TOOL_CATEGORIES),
+        "tool_enabled_error_responses": sum(int(x.get("tool_error_response_count") or 0) for x in latest if x.get("category") in TOOL_CATEGORIES),
+        "tool_enabled_recoveries": sum(x.get("recovered_after_tool_error") is True for x in latest if x.get("category") in TOOL_CATEGORIES),
         "by_model": {},
         "by_model_and_category": {},
         "by_category": {},
@@ -422,9 +431,10 @@ def _write_outputs(root: Path, events: list[dict], config: dict, registry: dict)
     lines = [
         f"# {config['campaign_id']}",
         "",
-        f"Attempts recorded: {len(attempts)} / {config['scheduled_attempts']}",
+        f"Slots with recorded results: {summary['recorded_slot_count']} / {config['scheduled_attempts']}",
+        f"Finished attempts including retries: {len(attempts)}",
         f"Task successes: {summary['task_success_count']}",
-        f"Incomplete model responses: {sum(row.get('status') == 'incomplete_response' for row in attempts)}",
+        f"Incomplete model responses: {sum(row.get('incomplete_responses', 0) for row in summary['by_model'].values())}",
         f"Request errors (unknown outcomes): {summary['request_error_count']}",
         "",
         "This fixed microcalibration uses exact tool-call and final-JSON checks. It is exploratory and does not replace KubeLLM Ground Truth.",
@@ -468,12 +478,39 @@ def _parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+@contextmanager
+def _exclusive_calibration_lock(output: Path):
+    output.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    lock_path = output.parent / f".{output.name}.lock"
+    descriptor = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    with os.fdopen(descriptor, "r+") as stream:
+        os.fchmod(stream.fileno(), 0o600)
+        try:
+            fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise SystemExit(f"Another calibration process holds the run lock: {lock_path}") from exc
+        yield
+
+
+def _validate_ollama_url(value: str) -> str:
+    try:
+        parsed = urlparse(value)
+        valid = (
+            parsed.scheme == "http" and parsed.hostname in ("127.0.0.1", "localhost")
+            and parsed.port == 11437 and parsed.path in ("", "/")
+            and not parsed.username and not parsed.password and not parsed.query and not parsed.fragment
+        )
+    except ValueError:
+        valid = False
+    if not valid:
+        raise SystemExit("Calibration requires the owner-scoped Ollama endpoint on loopback port 11437.")
+    return value.rstrip("/")
+
+
 def main() -> int:
     os.umask(0o077)
     args = _parse_args()
-    parsed = urlparse(args.ollama_url)
-    if parsed.scheme != "http" or parsed.hostname not in ("127.0.0.1", "localhost") or parsed.path not in ("", "/"):
-        raise SystemExit("Calibration is restricted to the owner-scoped local Ollama endpoint (127.0.0.1 or localhost).")
+    host = _validate_ollama_url(args.ollama_url)
     if args.repeats < 1 or args.context_tokens < 1 or args.max_output_tokens < 1:
         raise SystemExit("repeats, context tokens, and output tokens must be positive")
     registry = json.loads(args.registry.read_text(encoding="utf-8"))
@@ -492,7 +529,6 @@ def main() -> int:
     if any(model_meta[x].get("provider") != "ollama" for x in models):
         raise SystemExit("This calibration runner accepts local Ollama models only")
 
-    host = args.ollama_url.rstrip("/")
     version = _json_request(f"{host}/api/version", timeout=10).get("version")
     tags_payload = _json_request(f"{host}/api/tags", timeout=30)
     tags = {str(x.get("name")): x for x in tags_payload.get("models", [])}
@@ -543,69 +579,62 @@ def main() -> int:
         print(json.dumps({"campaign": config, "model_order": models_order, "tasks": [x["id"] for x in task_order]}, indent=2))
         return 0
 
-    events_path = output / "events.jsonl"
-    manifest_path = output / "campaign.json"
-    if output.exists():
-        if not args.resume:
-            raise SystemExit(f"Output already exists; use --resume only with the exact configuration: {output}")
-        if not manifest_path.is_file() or json.loads(manifest_path.read_text(encoding="utf-8")) != config:
-            raise SystemExit("Existing calibration manifest differs from this schedule; create a new campaign output directory")
-    else:
-        if args.resume:
-            raise SystemExit("--resume requires an existing campaign directory")
-        output.mkdir(parents=True, mode=0o700)
-        manifest_path.write_text(json.dumps(config, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        os.chmod(manifest_path, 0o600)
-    events = _read_events(events_path)
-    states, retry_indices = _event_states(events)
-    interrupted = [slot for slot, state in states.items() if state["state"] == "started"]
-    if interrupted and not args.retry_interrupted:
-        raise SystemExit("Interrupted attempts need inspection; rerun with --resume --retry-interrupted for these slots: " + ", ".join(interrupted))
-    failed = [slot for slot, state in states.items() if state["state"] == "finished" and state.get("status") == "request_error"]
-    if failed and not args.retry_failed_requests:
-        # Failed inference calls remain unknown; the schedule can still continue with unstarted slots.
-        failed_set = set(failed)
-    else:
-        failed_set = set()
+    with _exclusive_calibration_lock(output):
+        events_path = output / "events.jsonl"
+        manifest_path = output / "campaign.json"
+        if output.exists():
+            if not args.resume:
+                raise SystemExit(f"Output already exists; use --resume only with the exact configuration: {output}")
+            if not manifest_path.is_file() or json.loads(manifest_path.read_text(encoding="utf-8")) != config:
+                raise SystemExit("Existing calibration manifest differs from this schedule; create a new campaign output directory")
+        else:
+            if args.resume:
+                raise SystemExit("--resume requires an existing campaign directory")
+            output.mkdir(parents=True, mode=0o700)
+            manifest_path.write_text(json.dumps(config, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+            os.chmod(manifest_path, 0o600)
+        events = _read_events(events_path)
+        states, retry_indices = _event_states(events)
+        interrupted = [slot for slot, state in states.items() if state["state"] == "started"]
+        if interrupted and not args.retry_interrupted:
+            raise SystemExit("Interrupted attempts need inspection; rerun with --resume --retry-interrupted for these slots: " + ", ".join(interrupted))
+        for index, slot in enumerate(slots, start=1):
+            slot_id = slot["slot_id"]
+            state = states.get(slot_id)
+            if state and state["state"] == "finished":
+                if state.get("status") != "request_error" or not args.retry_failed_requests:
+                    continue
+            retry_index = retry_indices.get(slot_id, -1) + 1
+            if state and state["state"] == "started" and not args.retry_interrupted:
+                continue
+            start_event = {
+                "event": "attempt_started", "slot_id": slot_id, "retry_index": retry_index,
+                "model": slot["model"], "task_id": slot["task"]["id"], "repeat": slot["repeat"],
+                "started_at_utc": datetime.now(timezone.utc).isoformat(),
+            }
+            _append_event(events_path, start_event)
+            print(f"[{index}/{len(slots)}] {slot['model']} {slot['task']['id']} repeat={slot['repeat']} retry={retry_index}", flush=True)
+            attempt_seed = args.seed + slot["repeat"] * 1009 + sum(ord(ch) for ch in slot["task"]["id"])
+            result = _run_slot(
+                model=slot["model"], model_digest=model_digests[slot["model"]], task=slot["task"], suite=suite,
+                host=host, context_tokens=args.context_tokens, max_output_tokens=args.max_output_tokens,
+                seed=attempt_seed, timeout=args.timeout, slot_id=slot_id, repeat=slot["repeat"], retry_index=retry_index,
+            )
+            _append_event(events_path, result)
+            events.append(start_event)
+            events.append(result)
+            states[slot_id] = {"state": "finished", "retry_index": retry_index, "status": result["status"]}
+            retry_indices[slot_id] = retry_index
+            _write_outputs(output, events, config, registry)
+            print(f"  status={result['status']} success={result['task_success']} tool_path={result['tool_path_exact']} final={result['final_fields_match']}", flush=True)
+            if result.get("request_error") and "endpoint unavailable" in result["request_error"]:
+                print("Stopping after a local endpoint health failure; preserve the ledger and recover the service before resuming.", file=sys.stderr, flush=True)
+                break
 
-    for index, slot in enumerate(slots, start=1):
-        slot_id = slot["slot_id"]
-        state = states.get(slot_id)
-        if state and state["state"] == "finished" and slot_id not in failed_set:
-            continue
-        if state and state["state"] == "finished" and state.get("status") == "request_error" and not args.retry_failed_requests:
-            continue
-        retry_index = retry_indices.get(slot_id, -1) + 1
-        if state and state["state"] == "started" and not args.retry_interrupted:
-            continue
-        start_event = {
-            "event": "attempt_started", "slot_id": slot_id, "retry_index": retry_index,
-            "model": slot["model"], "task_id": slot["task"]["id"], "repeat": slot["repeat"],
-            "started_at_utc": datetime.now(timezone.utc).isoformat(),
-        }
-        _append_event(events_path, start_event)
-        print(f"[{index}/{len(slots)}] {slot['model']} {slot['task']['id']} repeat={slot['repeat']} retry={retry_index}", flush=True)
-        attempt_seed = args.seed + slot["repeat"] * 1009 + sum(ord(ch) for ch in slot["task"]["id"])
-        result = _run_slot(
-            model=slot["model"], model_digest=model_digests[slot["model"]], task=slot["task"], suite=suite,
-            host=host, context_tokens=args.context_tokens, max_output_tokens=args.max_output_tokens,
-            seed=attempt_seed, timeout=args.timeout, slot_id=slot_id, repeat=slot["repeat"], retry_index=retry_index,
-        )
-        _append_event(events_path, result)
-        events.append(start_event)
-        events.append(result)
-        states[slot_id] = {"state": "finished", "retry_index": retry_index, "status": result["status"]}
-        retry_indices[slot_id] = retry_index
         _write_outputs(output, events, config, registry)
-        print(f"  status={result['status']} success={result['task_success']} tool_path={result['tool_path_exact']} final={result['final_fields_match']}", flush=True)
-        if result.get("request_error") and "endpoint unavailable" in result["request_error"]:
-            print("Stopping after a local endpoint health failure; preserve the ledger and recover the service before resuming.", file=sys.stderr, flush=True)
-            break
-
-    _write_outputs(output, events, config, registry)
-    summary = _summary(events, config, registry)
-    print(json.dumps({"output": str(output), "attempt_count": summary["attempt_count"], "scheduled_attempts": config["scheduled_attempts"], "task_success_count": summary["task_success_count"], "request_error_count": summary["request_error_count"]}, indent=2))
-    return 0
+        summary = _summary(events, config, registry)
+        print(json.dumps({"output": str(output), "attempt_count": summary["attempt_count"], "scheduled_attempts": config["scheduled_attempts"], "task_success_count": summary["task_success_count"], "request_error_count": summary["request_error_count"]}, indent=2))
+        return 0
 
 
 if __name__ == "__main__":
