@@ -618,6 +618,7 @@ def _run_with_debug_phase_deadline(
 
 def _recover_external_debug_timeout(
     run_dir: Path, test_name: str, lane_config: Path, timeout_phase_s: float,
+    campaign_lock_fd: int | None = None,
 ) -> dict[str, Any]:
     """Score the stopped task with independent Ground Truth, then clean only its selected-lane fixture."""
     script = r'''import json, pathlib, sys
@@ -725,6 +726,7 @@ if gt_error or teardown_status != "passed":
         stderr=subprocess.PIPE,
         text=True,
         start_new_session=True,
+        pass_fds=(campaign_lock_fd,) if campaign_lock_fd is not None else (),
     )
     try:
         helper_stdout, helper_stderr = helper.communicate(timeout=240)
@@ -831,16 +833,30 @@ def _summary_attempt_result(
         if _is_local_model(debug_model) else None
     )
     warm_at_agent_start = (
-        warmup_record.get("ready") is True if _is_local_model(debug_model) else None
+        warmup_record.get("ready") if _is_local_model(debug_model) else None
     )
     api_metrics = metrics.get("api") or {}
     debug_metrics = metrics.get("debug") or {}
     verification_metrics = metrics.get("verification") or {}
-    api_cost = float(api_metrics.get("cost") or 0.0)
+    cost_recording_complete = (
+        summary.get("cost_recording_complete", True) is True
+        and all(agent.get("cost") is not None for agent in (api_metrics, debug_metrics, verification_metrics))
+    )
+
+    def recorded_cost(agent_metrics: dict) -> float | None:
+        value = agent_metrics.get("cost")
+        return float(value) if cost_recording_complete and value is not None else None
+
+    api_cost = recorded_cost(api_metrics)
     source_knowledge_cost = api_cost if mode == "capture" else None
     shared_cost = source_knowledge_cost if mode == "capture" else shared_knowledge_cost_for_pair
-    debug_cost = float(debug_metrics.get("cost") or 0.0)
-    verification_cost = float(verification_metrics.get("cost") or 0.0)
+    debug_cost = recorded_cost(debug_metrics)
+    verification_cost = recorded_cost(verification_metrics)
+    effective_cost = (
+        shared_cost + debug_cost + verification_cost
+        if shared_cost is not None and debug_cost is not None and verification_cost is not None
+        else None
+    )
     result = {
         "event": "attempt_finished",
         "attempt_key": attempt_key,
@@ -856,6 +872,10 @@ def _summary_attempt_result(
         "storage_free_before_bytes": storage_free_before_bytes,
         "storage_free_after_bytes": storage_free_after_bytes,
         "status": summary.get("status"),
+        "debug_agent_timed_out": _summary_indicates_debug_agent_timeout(summary),
+        "teardown_status": summary.get("teardown_status"),
+        "cost_recording_complete": cost_recording_complete,
+        "external_timeout_recovery_complete": summary.get("external_timeout_recovery_complete"),
         "ground_truth_configured": bool(summary.get("ground_truth_configured")),
         "ground_truth_passed": summary.get("ground_truth_passed"),
         "ground_truth_after_debug_passed": summary.get("ground_truth_after_debug_passed"),
@@ -873,16 +893,16 @@ def _summary_attempt_result(
         "shared_knowledge_cost_for_pair": shared_cost,
         "debug_cost": debug_cost,
         "verification_cost": verification_cost,
-        "effective_cost_with_shared_knowledge_call": float(shared_cost or 0.0) + debug_cost + verification_cost,
+        "effective_cost_with_shared_knowledge_call": effective_cost,
         "api_input_tokens": api_metrics.get("input_tokens"),
         "api_output_tokens": api_metrics.get("output_tokens"),
         "debug_input_tokens": debug_metrics.get("input_tokens"),
         "debug_output_tokens": debug_metrics.get("output_tokens"),
         "verification_input_tokens": verification_metrics.get("input_tokens"),
         "verification_output_tokens": verification_metrics.get("output_tokens"),
-        "api_duration_s": float(api_metrics.get("duration_s") or 0.0),
-        "debug_duration_s": float(debug_metrics.get("duration_s") or 0.0),
-        "verification_duration_s": float(verification_metrics.get("duration_s") or 0.0),
+        "api_duration_s": (float(api_metrics["duration_s"]) if api_metrics.get("duration_s") is not None else None),
+        "debug_duration_s": (float(debug_metrics["duration_s"]) if debug_metrics.get("duration_s") is not None else None),
+        "verification_duration_s": (float(verification_metrics["duration_s"]) if verification_metrics.get("duration_s") is not None else None),
         "response_sha256": None,
         "knowledge_prompt_sha256": None,
         "debug_prompt_sha256": None,
@@ -922,6 +942,7 @@ def _recover_completed_attempt(
     config: dict,
     shared_knowledge_cost_for_pair: float | None,
     recovered_storage_free_bytes: int,
+    retry_count: int = 0,
 ) -> dict:
     key = started.get("attempt_key", "<unknown>")
     pair_id = started.get("pair_id")
@@ -956,14 +977,17 @@ def _recover_completed_attempt(
         or config.get("candidate_order_by_pair", {}).get(pair_id) != order
     ):
         raise ValueError(f"Cannot recover {key}: pair, task, model, or candidate order disagrees with the manifest")
-    expected_mode = "capture" if order_index == 0 else "replay"
+    expected_mode = (
+        "replay" if config.get("plan_source") == "frozen_knowledge_agent_plans" or order_index != 0
+        else "capture"
+    )
     if mode != expected_mode:
         raise ValueError(f"Cannot recover {key}: capture/replay mode does not match candidate order")
     artifact_path = root / "plans" / _slug(case) / f"plan_{replicate:03d}.txt"
     recorded_artifact = started.get("artifact_path")
     if recorded_artifact and Path(recorded_artifact).resolve() != artifact_path.resolve():
         raise ValueError(f"Cannot recover {key}: attempt-start points at a different plan artifact")
-    run_dir = root / "runs" / pair_id / f"{order_index:02d}_{_slug(model)}"
+    run_dir = _attempt_run_dir(root, pair_id, order_index, model, retry_count)
     if Path(started.get("run_dir", "")).resolve() != run_dir.resolve():
         raise ValueError(f"Cannot recover {key}: runner output path differs from the scheduled attempt")
     summary_path = run_dir / case / "summary.json"
@@ -1131,6 +1155,12 @@ def _completed_attempt_stop_reason(
             or "missing warm-up record"
         )
         return f"local candidate {model} failed DebugAgent-entry warm-up ({reason})"
+    if _is_local_model(model) and result.get("recovered_after_interruption"):
+        tier_fit = result.get("local_model_tier_fit") or {}
+        if not tier_fit.get("private_ollama_gpu_process_bytes") or tier_fit.get("gpu_residency_fraction") is None:
+            return f"local candidate {model} GPU residency could not be verified after {attempt_key}"
+        if tier_fit["gpu_residency_fraction"] < 0.98:
+            return f"local candidate {model} was not fully GPU-resident during {attempt_key}"
     if _success_value(result) is not None and not result.get("debug_prompt_sha256"):
         return f"debug prompt trace missing from scored attempt {attempt_key}"
     if (
@@ -1142,6 +1172,7 @@ def _completed_attempt_stop_reason(
     if (
         result.get("ground_truth_configured")
         and result.get("ground_truth_after_verification_passed") is None
+        and not _debug_timeout_has_scored_ground_truth(result)
         and not provider_overload
     ):
         return f"post-verification Ground Truth is unknown for {attempt_key}"
@@ -1320,7 +1351,13 @@ def _model_summary(
             sum(warmup_durations) / len(warmup_durations) if warmup_durations else None
         )
         rows = [row for row in attempt_rows if _success_value(row) is not None]
-        cost_recording_complete = all(row.get("cost_recording_complete", True) is True for row in attempt_rows)
+        cost_recording_complete = all(
+            row.get("cost_recording_complete", True) is True
+            and row.get("effective_cost_with_shared_knowledge_call") is not None
+            for row in attempt_rows
+        )
+        wall_durations = [float(row["attempt_wall_duration_s"]) for row in attempt_rows if row.get("attempt_wall_duration_s") is not None]
+        debug_durations = [float(row["debug_duration_s"]) for row in attempt_rows if row.get("debug_duration_s") is not None]
         observed_costs = [
             float(row["effective_cost_with_shared_knowledge_call"])
             for row in attempt_rows
@@ -1343,9 +1380,9 @@ def _model_summary(
                     ),
                     "mean_debug_model_warmup_duration_s": mean_warmup_duration,
                     "mean_attempt_wall_duration_s": (
-                        sum(float(row.get("attempt_wall_duration_s") or 0.0) for row in attempt_rows)
-                        / len(attempt_rows) if attempt_rows else None
+                        sum(wall_durations) / len(wall_durations) if wall_durations else None
                     ),
+                    "attempt_wall_duration_observations": len(wall_durations),
                 }
             )
             continue
@@ -1353,8 +1390,7 @@ def _model_summary(
         for row in rows:
             per_case[row["test_name"]].append(bool(_success_value(row)))
         passed = sum(bool(_success_value(row)) for row in rows)
-        debug_phase_seconds = sum(float(row.get("debug_duration_s") or 0.0) for row in attempt_rows)
-        attempt_wall_seconds = sum(float(row.get("attempt_wall_duration_s") or 0.0) for row in attempt_rows)
+        debug_phase_seconds = sum(debug_durations) if len(debug_durations) == len(attempt_rows) else None
         local_candidate = _is_local_model(model)
         shared_assumption = gpu_cost_assumptions.get("shared_service")
         batch_assumption = gpu_cost_assumptions.get("batch_rental")
@@ -1367,7 +1403,7 @@ def _model_summary(
                 if local_candidate else 0.0
             )
         batch_gpu_per_task = None
-        if batch_assumption:
+        if batch_assumption and (not local_candidate or debug_phase_seconds is not None):
             batch_gpu_per_task = (
                 batch_assumption["gpu_hourly_rate_usd"]
                 * (debug_phase_seconds + batch_assumption["model_load_seconds"])
@@ -1416,8 +1452,10 @@ def _model_summary(
                 "post_verification_ground_truth_mismatches": sum(
                     row.get("ground_truth_integrity_match") is False for row in rows
                 ),
-                "mean_debug_duration_s": debug_phase_seconds / len(attempt_rows),
-                "mean_attempt_wall_duration_s": attempt_wall_seconds / len(attempt_rows),
+                "mean_debug_duration_s": sum(debug_durations) / len(debug_durations) if debug_durations else None,
+                "debug_duration_observations": len(debug_durations),
+                "mean_attempt_wall_duration_s": sum(wall_durations) / len(wall_durations) if wall_durations else None,
+                "attempt_wall_duration_observations": len(wall_durations),
                 "mean_debug_model_warmup_duration_s": mean_warmup_duration,
                 "shared_service_gpu_cost_per_attempt": shared_gpu_per_task,
                 "shared_service_mean_cost_per_attempt": (
@@ -2141,6 +2179,7 @@ def _run_campaign_locked(args: argparse.Namespace, campaign_lock_fd: int | None)
 
     manifest_path = root / "campaign.json"
     events_path = root / "attempts.jsonl"
+    acknowledged_stop_reason = None
     if args.resume:
         if not manifest_path.is_file():
             raise ValueError(f"Cannot resume; campaign manifest is missing: {manifest_path}")
@@ -2189,6 +2228,7 @@ def _run_campaign_locked(args: argparse.Namespace, campaign_lock_fd: int | None)
                 }
                 with recovery_history_path.open("a", encoding="utf-8") as stream:
                     stream.write(json.dumps(event, sort_keys=True) + "\n")
+                acknowledged_stop_reason = prior_stop_reason
             elif args.resume_after_recovery:
                 raise ValueError("--resume-after-recovery was supplied, but the campaign has no recorded stop reason")
         elif args.resume_after_recovery:
@@ -2222,7 +2262,10 @@ def _run_campaign_locked(args: argparse.Namespace, campaign_lock_fd: int | None)
         if (
             len(interrupted_keys) != 1
             or set(started_by_key) != interrupted_keys
-            or len(started_rows) != len(interrupted_keys)
+            or any(
+                sum(record.get("attempt_key") == key for record in started_rows) != retry_counts.get(key, 0) + 1
+                for key in interrupted_keys
+            )
         ):
             raise ValueError(
                 "Campaign contains multiple or malformed unfinished attempts; preserve them as unknown and inspect manually"
@@ -2244,6 +2287,7 @@ def _run_campaign_locked(args: argparse.Namespace, campaign_lock_fd: int | None)
                 capture.get("source_knowledge_cost") if capture else None
             ),
             recovered_storage_free_bytes=_disk_free_bytes(REPO_ROOT),
+            retry_count=retry_counts.get(key, 0),
         )
         recovered_summary = _read_summary(Path(recovered_row["run_dir"]), recovered_row["test_name"])
         assert recovered_summary is not None
@@ -2281,6 +2325,22 @@ def _run_campaign_locked(args: argparse.Namespace, campaign_lock_fd: int | None)
         last_finished = completed_by_key.get(last_finished_key) if last_finished_key else None
         if last_finished:
             last_summary = _read_summary(Path(last_finished["run_dir"]), last_finished["test_name"])
+            if last_summary is None and last_finished.get("external_timeout_recovery_complete") is True:
+                task_dir = Path(last_finished["run_dir"]) / last_finished["test_name"]
+                try:
+                    recovery = json.loads((task_dir / "campaign_timeout_recovery.json").read_text(encoding="utf-8"))
+                    ground_truth = json.loads((task_dir / "ground_truth_after_external_timeout.json").read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    recovery, ground_truth = {}, {}
+                if (
+                    recovery.get("recovery_type") == "campaign_external_debug_deadline"
+                    and recovery.get("test_name") == last_finished["test_name"]
+                    and recovery.get("teardown_status") == "passed"
+                    and recovery.get("ground_truth_passed") == last_finished.get("ground_truth_after_debug_passed")
+                    and ground_truth.get("passed") == recovery.get("ground_truth_passed")
+                    and isinstance(ground_truth.get("passed"), bool)
+                ):
+                    last_summary = {"teardown_status": "passed"}
             if last_summary is None:
                 stop_reason = (
                     f"runner produced no summary for {last_finished_key} "
@@ -2296,6 +2356,8 @@ def _run_campaign_locked(args: argparse.Namespace, campaign_lock_fd: int | None)
                     attempt_key=last_finished_key,
                     continue_after_provider_overload=args.continue_after_provider_overload,
                 )
+            if stop_reason == acknowledged_stop_reason:
+                stop_reason = None
             if stop_reason:
                 _write_report(root, config, completed_rows, models, stop_reason)
                 print(f"Campaign stopped on the last recorded attempt: {stop_reason}")
@@ -2394,10 +2456,9 @@ def _run_campaign_locked(args: argparse.Namespace, campaign_lock_fd: int | None)
                 external_timeout_recovery = None
                 if summary is None and external_debug_timeout_s is not None:
                     try:
-                        if args.lab_config is None:
-                            raise RuntimeError("external timeout recovery requires the explicitly selected private lane")
                         external_timeout_recovery = _recover_external_debug_timeout(
-                            run_dir, case, args.lab_config, external_debug_timeout_s
+                            run_dir, case, Path(selected_lane_path), external_debug_timeout_s,
+                            campaign_lock_fd=campaign_lock_fd,
                         )
                     except Exception as exc:
                         external_timeout_recovery = {
@@ -2497,80 +2558,10 @@ def _run_campaign_locked(args: argparse.Namespace, campaign_lock_fd: int | None)
                     shared_knowledge_cost_for_pair=shared_api_cost,
                     campaign_driver_sha256=_sha256_file(Path(__file__)),
                 )
-                model_warm_at_agent_start = (
-                    warmup_record.get("ready") is True if _is_local_model(model) else None
-                )
-                cost_recording_complete = summary.get("cost_recording_complete", True) is True
-                source_knowledge_cost = None
-                api_cost = float((metrics.get("api") or {}).get("cost") or 0.0) if cost_recording_complete else None
                 if mode == "capture":
-                    source_knowledge_cost = (float((metrics.get("api") or {}).get("cost") or 0.0)
-                                             if cost_recording_complete else None)
-                    shared_api_cost = source_knowledge_cost
-                debug_cost = float((metrics.get("debug") or {}).get("cost") or 0.0) if cost_recording_complete else None
-                verification_cost = float((metrics.get("verification") or {}).get("cost") or 0.0) if cost_recording_complete else None
-                effective_cost = (
-                    float(shared_api_cost or 0.0) + float(debug_cost or 0.0) + float(verification_cost or 0.0)
-                    if cost_recording_complete else None
-                )
-                result = {
-                    "event": "attempt_finished",
-                    "attempt_key": attempt_key,
-                    "pair_id": pair_id,
-                    "test_name": case,
-                    "debug_model": model,
-                    "mode": mode,
-                    "candidate_order": candidate_order,
-                    "candidate_order_index": model_index,
-                    "exit_code": completed.returncode,
-                    "preflight_failed": preflight_failed,
-                    "run_dir": str(run_dir),
-                    "storage_free_before_bytes": storage_free_before_bytes,
-                    "storage_free_after_bytes": storage_free_after_bytes,
+                    shared_api_cost = result["source_knowledge_cost"]
+                result.update({
                     "attempt_wall_duration_s": attempt_wall_duration_s,
-                    "status": summary.get("status"),
-                    "debug_agent_timed_out": _summary_indicates_debug_agent_timeout(summary),
-                    "teardown_status": summary.get("teardown_status"),
-                    "ground_truth_configured": bool(summary.get("ground_truth_configured")),
-                    "ground_truth_passed": summary.get("ground_truth_passed"),
-                    "ground_truth_after_debug_passed": summary.get("ground_truth_after_debug_passed"),
-                    "ground_truth_after_verification_passed": summary.get("ground_truth_after_verification_passed"),
-                    "ground_truth_integrity_match": summary.get("ground_truth_integrity_match"),
-                    "verifier_judgment": summary.get("verified"),
-                    "verifier_agrees_with_debug_ground_truth": (
-                        summary.get("verified") == summary.get("ground_truth_after_debug_passed")
-                        if summary.get("verified") is not None
-                        and summary.get("ground_truth_after_debug_passed") is not None
-                        else None
-                    ),
-                    "api_cost": api_cost,
-                    "source_knowledge_cost": source_knowledge_cost,
-                    "shared_knowledge_cost_for_pair": shared_api_cost,
-                    "debug_cost": debug_cost,
-                    "verification_cost": verification_cost,
-                    "effective_cost_with_shared_knowledge_call": effective_cost,
-                    "cost_recording_complete": cost_recording_complete,
-                    "external_timeout_recovery_complete": summary.get("external_timeout_recovery_complete"),
-                    "api_input_tokens": (metrics.get("api") or {}).get("input_tokens"),
-                    "api_output_tokens": (metrics.get("api") or {}).get("output_tokens"),
-                    "debug_input_tokens": (metrics.get("debug") or {}).get("input_tokens"),
-                    "debug_output_tokens": (metrics.get("debug") or {}).get("output_tokens"),
-                    "verification_input_tokens": (metrics.get("verification") or {}).get("input_tokens"),
-                    "verification_output_tokens": (metrics.get("verification") or {}).get("output_tokens"),
-                    "api_duration_s": float((metrics.get("api") or {}).get("duration_s") or 0.0),
-                    "debug_duration_s": float((metrics.get("debug") or {}).get("duration_s") or 0.0),
-                    "verification_duration_s": float((metrics.get("verification") or {}).get("duration_s") or 0.0),
-                    "response_sha256": None,
-                    "knowledge_prompt_sha256": None,
-                    "debug_prompt_sha256": None,
-                    "resolved_models": resolved_models,
-                    "debug_model_revision": model_revision,
-                    "debug_model_warm_at_agent_start": model_warm_at_agent_start,
-                    "debug_model_warmup_status": warmup_record.get("status") if _is_local_model(model) else None,
-                    "debug_model_warmup_reason": warmup_record.get("reason") if _is_local_model(model) else None,
-                    "debug_model_warmup_duration_s": warmup_record.get("duration_s") if _is_local_model(model) else None,
-                    "debug_model_load_duration_s": warmup_record.get("load_duration_s") if _is_local_model(model) else None,
-                    "debug_model_warmup": warmup_record if _is_local_model(model) else None,
                     "gpu_memory": gpu_memory,
                     "ollama_process_snapshot": ollama_snapshot,
                     "ollama_gpu_process_memory": {
@@ -2578,19 +2569,7 @@ def _run_campaign_locked(args: argparse.Namespace, campaign_lock_fd: int | None)
                         "sample_statuses": (gpu_memory or {}).get("ollama_gpu_process_sample_statuses", []),
                     } if _is_local_model(model) else None,
                     "local_model_tier_fit": tier_fit,
-                    "environment_context": environment_context,
-                    "finished_at_utc": datetime.now(timezone.utc).isoformat(),
-                }
-                meta_path = artifact_path.with_suffix(artifact_path.suffix + ".json")
-                if meta_path.is_file():
-                    artifact_meta = json.loads(meta_path.read_text(encoding="utf-8"))
-                    result["response_sha256"] = artifact_meta.get("response_sha256")
-                    result["knowledge_prompt_sha256"] = artifact_meta.get("prompt_sha256")
-                debug_prompt_meta = run_dir / case / "debug_prompt.meta.json"
-                if debug_prompt_meta.is_file():
-                    result["debug_prompt_sha256"] = json.loads(
-                        debug_prompt_meta.read_text(encoding="utf-8")
-                    ).get("sha256")
+                })
                 _jsonl_append(events_path, result)
                 completed_rows.append(result)
                 completed_keys.add(attempt_key)
