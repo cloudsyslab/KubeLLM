@@ -19,6 +19,7 @@ export interface OperatorApi {
   source: DataSourceInfo;
   isLive: boolean;
   explorerRuns(): Promise<RunWithCases[]>;
+  refreshExplorerRuns(): Promise<RunWithCases[]>;
   overview(): Promise<OverviewSnapshot>;
   cases(): Promise<OperatorCase[]>;
   jobs(): Promise<OperatorJob[]>;
@@ -101,6 +102,9 @@ const fixtureApi: OperatorApi = {
   async explorerRuns() {
     return (await loadSnapshot()).runs;
   },
+  async refreshExplorerRuns() {
+    return (await loadSnapshot()).runs;
+  },
   overview: unavailable,
   cases: unavailable,
   jobs: unavailable,
@@ -124,6 +128,9 @@ const httpApi: OperatorApi = {
   isLive: true,
   async explorerRuns() {
     return (await readJson<{ runs: RunWithCases[] }>("/api/explorer")).runs;
+  },
+  async refreshExplorerRuns() {
+    return (await readJson<{ runs: RunWithCases[] }>("/api/explorer?refresh=true")).runs;
   },
   async overview() {
     return readJson("/api/overview");

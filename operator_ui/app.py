@@ -247,12 +247,12 @@ def overview(request: Request):
 
 
 @app.get("/api/explorer")
-def explorer():
+def explorer(refresh: bool = False):
     """The live equivalent of the committed results snapshot."""
     return {
         "runs": [
             public_run(run) | {"case_rows": run["case_rows"]}
-            for run in all_runs()
+            for run in (all_runs(force_refresh=True) if refresh else all_runs())
         ]
     }
 

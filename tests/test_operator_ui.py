@@ -80,6 +80,25 @@ def test_operator_requires_login_for_api_and_checks_write_origin(monkeypatch, tm
         assert "set-cookie" not in page.headers
 
 
+def test_explorer_refresh_bypasses_the_result_cache(monkeypatch, tmp_path):
+    _isolated_paths(monkeypatch, tmp_path)
+    password = "an operator password with enough length"
+    auth.create_auth(password)
+    refresh_requests = []
+
+    def all_runs(*, force_refresh=False):
+        refresh_requests.append(force_refresh)
+        return []
+
+    monkeypatch.setattr(app, "all_runs", all_runs)
+    with TestClient(app.app) as client:
+        client.post("/api/login", json={"password": password}, headers={"origin": "http://testserver"})
+        assert client.get("/api/explorer").json() == {"runs": []}
+        assert client.get("/api/explorer?refresh=true").json() == {"runs": []}
+
+    assert refresh_requests == [False, True]
+
+
 def test_job_event_stream_replays_after_last_event_id(monkeypatch, tmp_path):
     _isolated_paths(monkeypatch, tmp_path)
     password = "another operator password"
