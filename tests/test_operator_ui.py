@@ -531,6 +531,7 @@ def test_publish_preview_exports_allowlisted_files_and_pushes_only_reviewed_path
         "# Exploratory run archive\n\nExisting packs remain separate.\n\n"
         "| Archive | Retained evidence | Limitation |\n|---|---|---|\n"
         "| [`prior/`](prior/) | old evidence | incomplete |\n\n"
+        "Another archive is described in a separate paragraph.\n\n"
         "New sanitized packs use `scripts/archive_exploratory_run.py` and keep raw evidence private.\n"
     )
     data_readme = "# Benchmark data catalog\n\nCanonical runs stay separate.\n"
@@ -613,6 +614,9 @@ def test_publish_preview_exports_allowlisted_files_and_pushes_only_reviewed_path
     assert all(item["path"].startswith("data/") for item in preview["files"])
     assert preview["target"]["base_branch"] == "main"
     assert preview["target"]["branch"].startswith("codex/operator-results/aaaaaaaa-")
+    index = publishing.read_preview_file(campaign_id, "data/exploratory/README.md")
+    assert "| [`prior/`](prior/) | old evidence | incomplete |\n| [`operator-campaign-" in index
+    assert "not started. |\n\nAnother archive is described" in index
     reviewed_readme = next(item["path"] for item in preview["files"] if item["path"].endswith("/README.md") and "operator-campaign-" in item["path"])
     assert publishing.read_preview_file(campaign_id, reviewed_readme).startswith("# operator-campaign-")
     try:
