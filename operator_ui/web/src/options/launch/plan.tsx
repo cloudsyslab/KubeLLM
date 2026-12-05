@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
 import { median } from "d3-array";
 import { ArrowUpRight, ChevronDown, Minus, Plus, Search, TriangleAlert } from "lucide-react";
@@ -119,7 +119,7 @@ export function runnerCommand(plan: Plan): string[] {
   const a = attemptAt(plan, 0);
   const lines = [
     "python3 debug_assistant_latest/runner.py",
-    `  --lab-config ${LANE.selector}`,
+    `  --lab-config ${api.isLive ? "<selected private lane>" : LANE.selector}`,
     `  --output-dir .local/operator_ui/jobs/<job>/attempts/0001-${a.case}-${a.technique}-${a.model ? "<model-key>" : "default"}`,
     `  --technique ${a.technique}`,
     `  ${a.case}`,
@@ -557,11 +557,27 @@ export function GateSummary({ fresh, compact, className }: { fresh: Freshness; c
 
 export function PreflightButton({ fresh, size = "sm", variant = "secondary", className }: { fresh: Freshness; size?: "sm" | "md"; variant?: "primary" | "secondary" | "ghost"; className?: string }) {
   const checking = fresh.state === "checking";
+  const client = useQueryClient();
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  const run = async () => {
+    setError("");
+    setPending(true);
+    try {
+      await readiness.run();
+      if (api.isLive) await Promise.all([client.invalidateQueries({ queryKey: ["operator-jobs"] }), client.invalidateQueries({ queryKey: ["operator-overview"] })]);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not start preflight.");
+    } finally { setPending(false); }
+  };
   return (
-    <Button size={size} variant={variant} className={className} onClick={readiness.run} disabled={checking}>
-      {checking ? "Checking…" : fresh.state === "fresh" ? "Run again" : "Run preflight"}
-      <span className="font-mono text-[10px] tracking-[0.06em] text-fg-3 uppercase">Demo</span>
-    </Button>
+    <div className={clsx("grid gap-1", className)}>
+      <Button size={size} variant={variant} onClick={() => void run()} disabled={checking || pending}>
+        {checking || pending ? "Checking…" : fresh.state === "fresh" ? "Run again" : "Run preflight"}
+        {!api.isLive && <span className="font-mono text-[10px] tracking-[0.06em] text-fg-3 uppercase">Demo</span>}
+      </Button>
+      {error && <p role="alert" className="text-[12px] text-warn">{error}</p>}
+    </div>
   );
 }
 
@@ -571,7 +587,7 @@ export function ReadinessGate({ className, compact }: { className?: string; comp
   return (
     <div className={clsx("grid gap-3", className)}>
       <div className="flex items-center justify-between gap-2">
-        <span className="label">Readiness · {LANE.profile}</span>
+        <span className="label">Readiness · {api.isLive ? "selected lane" : LANE.profile}</span>
         <Link to="/environment" className="inline-flex items-center gap-0.5 text-[12px] text-fg-3 hover:text-fg">
           Environment <ArrowUpRight className="size-3" strokeWidth={1.75} />
         </Link>

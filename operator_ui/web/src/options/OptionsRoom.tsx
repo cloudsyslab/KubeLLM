@@ -9,7 +9,7 @@ import { useOptionChoice } from "./choice";
 import { PickSheet } from "./PickSheet";
 import { isDecided, SURFACES, surfaceDef, type OptionDef, type Surface } from "./registry";
 
-const LiveSurface = lazy(() => import("./LiveSurfaces"));
+const LiveExecution = lazy(() => import("./execution/LiveExecution"));
 
 export function StageFallback() {
   return <div className="h-[560px] animate-pulse rounded-lg bg-surface" />;
@@ -113,7 +113,6 @@ function SurfaceRoom({ surface }: { surface: Surface }) {
 
 /** Surfaces driven by the shared demo campaign show the replay controls. */
 export const LIVE_SURFACES = new Set<Surface>(["execution", "resources", "topology", "jobs", "dock"]);
-const LIVE_DETAIL_SURFACES = new Set<Surface>(["execution", "jobs", "publish"]);
 
 function SurfaceNav({ value, onChange }: { value: Surface | "overview"; onChange: (next: Surface | "overview") => void }) {
   const groups = [...new Set(SURFACES.map((s) => s.group))];
@@ -187,11 +186,12 @@ export function OptionsRoomPage() {
 export function SurfacePage({ surface }: { surface: Surface }) {
   const [option] = useOptionChoice(surface);
   const def = surfaceDef(surface);
-  if (api.isLive && LIVE_DETAIL_SURFACES.has(surface)) {
+  if (api.isLive && surface === "execution") {
     return (
-      <Suspense fallback={<StageFallback />}>
-        <LiveSurface key={surface} surface={surface} />
-      </Suspense>
+      <div className="grid gap-6">
+        <PageHeader eyebrow={def.group} title={def.title} description={def.description} />
+        <Suspense fallback={<StageFallback />}><LiveExecution /></Suspense>
+      </div>
     );
   }
   const Stage = option.component;

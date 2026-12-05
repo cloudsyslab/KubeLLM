@@ -12,6 +12,6 @@ export const OPTIONS: OptionDef[] = [
     reference: "GitHub activity feed, GitHub Actions job timing, GitHub Actions runs filters",
     recommended: true,
     chosen: true,
-    component: lazy(() => import("./JobsFeed")),
+    component: lazy(() => import("./JobsRoute")),
   },
 ];

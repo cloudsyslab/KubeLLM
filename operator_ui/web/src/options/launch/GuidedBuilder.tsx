@@ -120,15 +120,15 @@ function ReadinessGroups() {
   return (
     <div className="grid gap-2.5">
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-        <span className="label">Readiness · {LANE.profile}</span>
-        {fresh.state === "blocked" && (
+        <span className="label">Readiness · {api.isLive ? "selected lane" : LANE.profile}</span>
+        {!api.isLive && fresh.state === "blocked" && (
           <Button size="sm" variant="ghost" onClick={readiness.prepare}>
             Prepare environment <span className="font-mono text-[10px] tracking-[0.06em] text-fg-3 uppercase">Demo</span>
           </Button>
         )}
       </div>
       <ul className="grid gap-x-6 gap-y-1 sm:grid-cols-3">
-        {GROUPS.map((g) => {
+        {GROUPS.filter((g) => !api.isLive || (active ? active.target : checks).some((c) => c.group === g.id)).map((g) => {
           const inGroup = (active ? active.done : checks).filter((c) => c.group === g.id);
           const running = active?.current?.group === g.id;
           const worst = inGroup.find((c) => c.level === "block") ?? inGroup.find((c) => c.level === "warn") ?? inGroup[0];
@@ -156,7 +156,7 @@ function ConfirmStep({ plan }: { plan: Plan }) {
   return (
     <div className="grid gap-5">
       <p className="text-[13px] text-fg-2">
-        {count(total)} {total === 1 ? "attempt runs" : "attempts run"} one at a time on <span className="ident">{LANE.profile}</span> through the canonical runner, in this order.
+        {count(total)} {total === 1 ? "attempt runs" : "attempts run"} one at a time on <span className="ident">{api.isLive ? "the selected lane" : LANE.profile}</span> through the canonical runner, in this order.
       </p>
 
       {/* The rail holds the estimate on wide screens; phones see it here. */}

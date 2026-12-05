@@ -1,4 +1,6 @@
 import clsx from "clsx";
+import { api } from "@/api/client";
+import LiveGuidedPublish from "./LiveGuidedPublish";
 import { ArrowUpRight, Check, ChevronDown, FileSearch, TriangleAlert } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router";
@@ -104,7 +106,7 @@ function ExpiredNote({ onFresh }: { onFresh: () => void }) {
   );
 }
 
-export default function GuidedPublish() {
+function DemoGuidedPublish() {
   const expiry = usePreviewExpiry();
   const job = usePublishJob();
   const [current, setCurrent] = useState(0);
@@ -335,4 +337,8 @@ export default function GuidedPublish() {
       </div>
     </div>
   );
+}
+
+export default function GuidedPublish() {
+  return api.isLive ? <LiveGuidedPublish /> : <DemoGuidedPublish />;
 }
