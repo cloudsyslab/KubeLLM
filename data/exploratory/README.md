@@ -37,6 +37,7 @@ No raw tool transcript is included.
 | [`prediction-pilot-2026-10/`](prediction-pilot-2026-10/) | 14 paired DebugAgent attempts across 3 cases and 3 candidates; 13 Ground-Truth scored | Planned 18 attempts; one runtime error left Ground Truth unknown and four unstarted. Harness evidence only, with incomplete candidate/task coverage; not a predictor or generalization result. |
 | [`model-router-paired-v2-r1-2026-11-28/`](model-router-paired-v2-r1-2026-11-28/) | 405 frozen-plan DebugAgent attempts across 27 cases and 15 models; 131 final Ground Truth outcomes are unknown. | Exploratory single-wave evidence; see the pack report for outcome coverage. |
 | [`model-calibration-2026-11-28/`](model-calibration-2026-11-28/) | 198 sandbox calibration attempts across 11 model tags; measures designed probes, not Kubernetes repair. | Exploratory single-wave evidence; see the pack report for outcome coverage. |
+| [`operator-campaign-2026-12-05-a49cbebe/`](operator-campaign-2026-12-05-a49cbebe/) | 1 case outcome across 1 exported attempt | Operator campaign; 1 configured Ground Truth outcome(s) known; 0 attempt(s) lacked exportable structure and 0 planned attempt(s) were not started. |
 
 The [model-router consumer v1 archive](model-router-consumer-v1-vulkan/) retains 540 case-plan-model pairings and its exploratory report. One Ground Truth outcome is unknown.
 
