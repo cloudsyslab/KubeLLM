@@ -35,6 +35,8 @@ No raw tool transcript is included.
 | [`kao-singleagent-gpt5mini-2026-10/`](kao-singleagent-gpt5mini-2026-10/) | 270 outcomes and sanitized structured evidence across 11 source runs; 135 per technique | Same 27 cases and five planned repetitions; KAO iteration 5 was completed in a separate recovery queue. Dirty source provenance and different active stages; exploratory only. Includes the comparison and per-run Markdown reports. |
 | [`prediction-pilot-2026-10/`](prediction-pilot-2026-10/) | 14 paired DebugAgent attempts across 3 cases and 3 candidates; 13 Ground-Truth scored | Planned 18 attempts; one runtime error left Ground Truth unknown and four unstarted. Harness evidence only, with incomplete candidate/task coverage; not a predictor or generalization result. |
 
+| [`model-router-paired-v2-r1-2026-11-28/`](model-router-paired-v2-r1-2026-11-28/) | 405 frozen-plan DebugAgent attempts across 27 cases and 15 models; 131 final Ground Truth outcomes are unknown. | Exploratory single-wave evidence; see the pack report for outcome coverage. |
+
 New sanitized packs use `scripts/archive_exploratory_run.py`, which reuses the
 audit reader's allowlisted projections and requires explicitly reviewed model
 IDs. It rejects linked inputs and existing destinations. Ground Truth check

@@ -42,3 +42,5 @@ identifiers remain outside Git.
 The [October 2026 prediction selector pilot](exploratory/prediction-pilot-2026-10/README.md)
 is a sanitized paired-campaign evidence pack. It is not a canonical model
 comparison and does not establish predictor quality or generalization.
+
+- [model-router-paired-v2-r1-2026-11-28](exploratory/model-router-paired-v2-r1-2026-11-28/) — 405 frozen-plan DebugAgent attempts across 27 cases and 15 models; 131 final Ground Truth outcomes are unknown.
