@@ -60,6 +60,9 @@ LOCAL_MODEL_TIERS = {
     "gemma4:12b-it-qat": {"tier": "12GB", "target_vram_bytes": 12 * 1024**3},
     "ministral-3:8b-instruct-2512-q4_K_M": {"tier": "12GB", "target_vram_bytes": 12 * 1024**3},
     "ministral-3:14b-instruct-2512-q4_K_M": {"tier": "16GB", "target_vram_bytes": 16 * 1024**3},
+    "qwen3.5:4b-q4_K_M": {"tier": "8GB", "target_vram_bytes": 8 * 1024**3},
+    "phi4-mini:3.8b-q4_K_M": {"tier": "8GB", "target_vram_bytes": 8 * 1024**3},
+    "granite4.2:8b-q4_K_M": {"tier": "12GB", "target_vram_bytes": 12 * 1024**3},
 }
 LOCAL_MODEL_CONTEXT_TOKENS = 8192
 
@@ -335,6 +338,28 @@ def _tier_fit(
         "max_context_tokens": LOCAL_MODEL_CONTEXT_TOKENS,
     }
 
+
+
+def _validate_local_ollama_url(value: str) -> str:
+    """Require the owner-scoped loopback endpoint used by model calibration."""
+    normalized = value.rstrip("/")
+    try:
+        parsed = urlsplit(normalized)
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError("--ollama-url must be a valid local HTTP endpoint on port 11437") from exc
+    if (
+        parsed.scheme != "http"
+        or parsed.hostname not in {"127.0.0.1", "localhost"}
+        or port != 11437
+        or parsed.path
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise ValueError("--ollama-url must target the owner-scoped loopback Ollama endpoint on port 11437")
+    return normalized
 
 
 def _slug(value: str) -> str:
@@ -1986,6 +2011,7 @@ def _run_campaign_locked(args: argparse.Namespace, campaign_lock_fd: int | None)
     gpu_cost_assumptions = _gpu_cost_assumptions(args)
     candidate_orders = _candidate_orders(cases, args.plan_replicates, models, args.candidate_order_seed)
     local_models = [model for model in models if _is_local_model(model)]
+    ollama_url = _validate_local_ollama_url(args.ollama_url) if local_models else None
     frozen_plans = None
     frozen_plan_manifest = None
     prompt_map = None
@@ -2027,6 +2053,7 @@ def _run_campaign_locked(args: argparse.Namespace, campaign_lock_fd: int | None)
         "task_family_map_sha256": _sha256_file(REPO_ROOT / "data_analysis" / "task_family_map.csv"),
         "cost_basis": "recorded provider cost plus modeled selected-pipeline token cost; optional shared-service and batch GPU assumptions are explicit",
         "gpu_cost_assumptions": gpu_cost_assumptions,
+        "local_ollama_endpoint": ollama_url,
         "local_compute_tiers": {
             model: LOCAL_MODEL_TIERS.get(model, {"tier": "unassigned", "target_vram_bytes": None})
             for model in local_models
@@ -2082,6 +2109,7 @@ def _run_campaign_locked(args: argparse.Namespace, campaign_lock_fd: int | None)
     selected_lane_path = str(Path(lane_path).expanduser().resolve())
     bootstrap_from_argv(["--lab-config", selected_lane_path])
     if local_models:
+        os.environ["OLLAMA_HOST"] = ollama_url
         config["gpu_inventory"] = _gpu_inventory()
         if not any(row["index"] == 0 for row in config["gpu_inventory"]):
             raise ValueError("Selected local candidates require NVIDIA GPU 0 for memory measurements")
@@ -2690,6 +2718,7 @@ def main() -> int:
     parser.add_argument("--candidate-order-seed", type=int, default=20261019, help="Seed for balanced capture-candidate ordering")
     parser.add_argument("--output-root", type=Path, default=DEFAULT_ROOT / datetime.now().strftime("%Y%m%d-%H%M%S"))
     parser.add_argument("--lab-config", type=Path, help="Explicit private lab lane config to pass to the runner")
+    parser.add_argument("--ollama-url", default="http://127.0.0.1:11437", help="Owner-scoped loopback Ollama endpoint (port 11437 only)")
     parser.add_argument("--shared-service-gpu-hourly-rate-usd", type=float)
     parser.add_argument("--shared-service-reserved-gpu-hours", type=float)
     parser.add_argument("--shared-service-expected-task-volume", type=int)
