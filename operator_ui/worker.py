@@ -466,7 +466,7 @@ def _run_campaign(job_id: str, config: dict, run_root: Path) -> None:
                 update_job(job_id, current_label=label, current_index=sequence - 1)
                 return_code = _wait_for_runner(
                     process,
-                    attempt_dir / "progress.log",
+                    attempt_dir / item["case"] / "progress.log",
                     job_id,
                     sequence - 1,
                     campaign_started,

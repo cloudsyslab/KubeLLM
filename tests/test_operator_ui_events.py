@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 from operator_ui import config, jobs
 from operator_ui.events import ProgressLogTail, project_progress
@@ -161,3 +162,54 @@ def test_worker_persists_progress_events_once(monkeypatch, tmp_path):
     assert len(records) == 2
     assert [event["id"] for event in records] == [1, 2]
     assert [event["level"] for event in records] == ["info", "command"]
+
+
+def test_campaign_persists_runner_case_progress(monkeypatch, tmp_path):
+    _isolated_jobs(monkeypatch, tmp_path)
+    monkeypatch.setattr(worker, "JOBS_DIR", config.JOBS_DIR)
+    monkeypatch.setattr(worker, "_readiness_fresh", lambda: True)
+    monkeypatch.setattr(worker, "_start_health_sampler", lambda *_args: None)
+    monkeypatch.setattr(worker, "_stop_health_sampler", lambda *_args: None)
+    monkeypatch.setattr(worker, "_report_attempt", lambda *_args: None)
+    monkeypatch.setattr(worker, "safe_campaign_attempts", lambda _paths: [])
+    monkeypatch.setattr(worker.time, "sleep", lambda _seconds: None)
+
+    class Runner:
+        def __init__(self, command, **_kwargs):
+            output_dir = Path(command[command.index("--output-dir") + 1])
+            case = command[command.index("--technique") + 2]
+            self.progress = output_dir / case / "progress.log"
+            self.progress.parent.mkdir()
+            self.progress.write_text(
+                json.dumps({"event": "phase_start", "phase": "debug"}) + "\n",
+                encoding="utf-8",
+            )
+            self.polls = 0
+
+        def poll(self):
+            self.polls += 1
+            if self.polls == 1:
+                with self.progress.open("a", encoding="utf-8") as stream:
+                    stream.write(json.dumps({"event": "ground_truth_checkpoint_end", "passed": False}) + "\n")
+                    stream.write(json.dumps({"event": "test_end", "status": "FAIL", "teardown_status": "passed"}) + "\n")
+                return None
+            return 0
+
+    monkeypatch.setattr(worker.subprocess, "Popen", Runner)
+    campaign = {
+        "cases": ["wrong_port"], "debug_models": ["debug-test-model"],
+        "techniques": ["allStepsAtOnce"], "repetitions": 1,
+        "api_model": None, "verification_model": None,
+    }
+    job = jobs.create_job("campaign", campaign, total=1)
+
+    worker._run_campaign(job["id"], campaign, config.JOBS_DIR / job["id"])
+
+    events = jobs.events_after(job["id"])
+    assert [event["id"] for event in events] == list(range(1, 6))
+    assert [(event["phase"], event["level"]) for event in events] == [
+        ("setup", "info"), ("debug", "info"), ("truth", "fail"),
+        ("teardown", "info"), ("teardown", "info"),
+    ]
+    assert events[2]["text"] == "Ground Truth: FAIL"
+    assert events[3]["text"] == "Teardown completed."
