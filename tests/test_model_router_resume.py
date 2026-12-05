@@ -11,6 +11,7 @@ from data_analysis.run_paired_campaign import (
     _is_recorded_provider_overload,
     _exclusive_lock,
     _recover_completed_attempt,
+    _harness_hashes,
 )
 from data_analysis.model_router_v0 import (
     ROUTER_PROTOCOL_VERSION,
@@ -137,6 +138,7 @@ def test_recovery_accepts_only_a_fully_finished_runner(tmp_path):
     root, started, _ = _completed_runner_artifacts(tmp_path)
     config = {
         "ollama_model_revision_pins": {},
+        "harness_sha256": _harness_hashes(),
         "plan_replicates": 1,
         "cases": ["case_a"],
         "debug_models": ["gpt-6-luna"],
@@ -211,6 +213,7 @@ def test_recorded_provider_overload_is_kept_as_error_and_only_explicitly_continu
     assert _is_recorded_provider_overload(result)
     args = {
         "ollama_model_revision_pins": {},
+        "harness_sha256": _harness_hashes(),
         "plan_replicates": 1,
         "cases": ["case_a"],
         "debug_models": ["gpt-6-luna"],
@@ -250,6 +253,7 @@ def test_recovery_preserves_an_incomplete_runner_attempt_as_unknown(tmp_path):
             root=root,
             config={
             "ollama_model_revision_pins": {},
+        "harness_sha256": _harness_hashes(),
             "plan_replicates": 1,
             "cases": ["case_a"],
             "debug_models": ["gpt-6-luna"],

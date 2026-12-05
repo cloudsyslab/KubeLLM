@@ -2,7 +2,7 @@ import hashlib
 import json
 import pytest
 
-from data_analysis.run_paired_campaign import _attempt_run_dir, _recover_completed_attempt, _summary_attempt_result
+from data_analysis.run_paired_campaign import _attempt_run_dir, _recover_completed_attempt, _summary_attempt_result, _harness_hashes
 
 
 def write_json(path, data):
@@ -28,7 +28,7 @@ def test_recover_first_frozen_candidate_and_authorized_retry(tmp_path):
     progress = [{"event": event, "test_name": case, **({"exit_code": 1} if event == "run_end" else {})} for event in ("summary_written", "aggregate_written", "run_end")]
     (case_dir / "progress.log").write_text("".join(json.dumps(x) + "\n" for x in progress))
     started = {"attempt_key": f"{pair}__{model}", "pair_id": pair, "test_name": case, "debug_model": model, "candidate_order": [model], "candidate_order_index": 0, "mode": "replay", "run_dir": str(run_dir), "artifact_path": str(plan), "campaign_driver_sha256": "c" * 64}
-    campaign = {"cases": [case], "debug_models": [model], "plan_replicates": 1, "candidate_order_by_pair": {pair: [model]}, "plan_source": "frozen_knowledge_agent_plans"}
+    campaign = {"cases": [case], "debug_models": [model], "plan_replicates": 1, "candidate_order_by_pair": {pair: [model]}, "plan_source": "frozen_knowledge_agent_plans", "harness_sha256": _harness_hashes()}
     result = _recover_completed_attempt(started, root=tmp_path, config=campaign, retry_count=1, shared_knowledge_cost_for_pair=None, recovered_storage_free_bytes=123)
     assert result["mode"] == "replay"
     assert result["teardown_status"] == "passed"
@@ -98,7 +98,8 @@ def test_model_summary_preserves_missing_latency_and_gpu_cost():
     assert result["total_effective_cost_with_shared_knowledge_call"] is None
 
 
-def test_actual_campaign_records_normal_completed_attempt(tmp_path, monkeypatch):
+@pytest.mark.parametrize("pricing_changes", [False, True])
+def test_actual_campaign_records_normal_completed_attempt(tmp_path, monkeypatch, pricing_changes):
     import argparse
     import subprocess
     import data_analysis.run_paired_campaign as campaign
@@ -108,7 +109,9 @@ def test_actual_campaign_records_normal_completed_attempt(tmp_path, monkeypatch)
     monkeypatch.setattr(campaign, "match_pattern", lambda _: ["case-a"])
     monkeypatch.setattr(campaign, "_parse_models", lambda _: ["gpt-5-nano"])
     monkeypatch.setattr(campaign, "_task_hashes", lambda _: {})
-    monkeypatch.setattr(campaign, "_harness_hashes", lambda: {})
+    hashes = {"debug_assistant_latest/metrics_db.py": "a" * 64, "debug_assistant_latest/model_pricing.json": "b" * 64}
+    monkeypatch.setattr(campaign, "_harness_hashes", lambda: dict(hashes))
+    write_json(tmp_path / "debug_assistant_latest" / "model_pricing.json", {"gpt-5-nano": {"input_per_1k": 1, "output_per_1k": 1}})
     monkeypatch.setattr(campaign, "_sha256_file", lambda _: "a" * 64)
     monkeypatch.setattr(campaign, "_lane_fingerprint", lambda _: "lane")
     monkeypatch.setattr(campaign, "_disk_free_bytes", lambda _: 50_000_000_000)
@@ -129,6 +132,8 @@ def test_actual_campaign_records_normal_completed_attempt(tmp_path, monkeypatch)
             "ground_truth_after_verification_passed": True, "ground_truth_integrity_match": True,
             "verified": True, "metrics": {"api": {"cost": 0.3}, "debug": {"cost": 0.4}, "verification": {"cost": 0.1}},
         })
+        if pricing_changes:
+            hashes["debug_assistant_latest/model_pricing.json"] = "d" * 64
         return subprocess.CompletedProcess(command, 0), None
 
     monkeypatch.setattr(campaign, "_run_with_debug_phase_deadline", run_candidate)
@@ -142,6 +147,12 @@ def test_actual_campaign_records_normal_completed_attempt(tmp_path, monkeypatch)
         campaign_id="test", api_model="gpt-5-mini", verification_model="gpt-5-nano",
         dry_run=False, resume=False, resume_after_recovery=None, continue_after_provider_overload=False,
     )
+    if pricing_changes:
+        with pytest.raises(ValueError, match="pricing or harness fingerprint changed"):
+            campaign._run_campaign_locked(args, None)
+        records = [json.loads(line) for line in (args.output_root / "attempts.jsonl").read_text().splitlines()]
+        assert [row["event"] for row in records] == ["attempt_started"]
+        return
     assert campaign._run_campaign_locked(args, None) == 0
     records = [json.loads(line) for line in (args.output_root / "attempts.jsonl").read_text().splitlines()]
     result = records[-1]
@@ -166,7 +177,7 @@ def test_missing_role_cost_marks_recording_incomplete(tmp_path):
         storage_free_before_bytes=1, storage_free_after_bytes=1, shared_knowledge_cost_for_pair=None,
     )
     assert result["cost_recording_complete"] is False
-    assert result["api_cost"] == 0.0
+    assert result["api_cost"] is None
     assert result["debug_cost"] == 0.4
     assert result["verification_cost"] is None
     assert result["effective_cost_with_shared_knowledge_call"] is None
@@ -219,3 +230,44 @@ def test_unpriced_hosted_model_cost_is_unknown_and_priced_roles_are_preserved(tm
     assert result["unpriced_model_roles"] == ["debug"]
     assert result["cost_recording_complete"] is False
     assert result["effective_cost_with_shared_knowledge_call"] is None
+
+
+def test_recovery_rejects_legacy_or_changed_pricing_before_reading_results(tmp_path, monkeypatch):
+    import data_analysis.run_paired_campaign as campaign
+
+    hashes = {"debug_assistant_latest/metrics_db.py": "a" * 64, "debug_assistant_latest/model_pricing.json": "b" * 64}
+    monkeypatch.setattr(campaign, "_harness_hashes", lambda: dict(hashes))
+    args = dict(root=tmp_path, shared_knowledge_cost_for_pair=None, recovered_storage_free_bytes=10)
+    with pytest.raises(ValueError, match="lacks the original pricing and metrics fingerprints"):
+        campaign._recover_completed_attempt({}, config={}, **args)
+    expected = {"harness_sha256": dict(hashes)}
+    hashes["debug_assistant_latest/model_pricing.json"] = "c" * 64
+    with pytest.raises(ValueError, match="pricing or harness fingerprint changed"):
+        campaign._recover_completed_attempt({}, config=expected, **args)
+
+
+def test_unknown_model_zero_cost_is_not_treated_as_priced(tmp_path):
+    summary = {"metrics": {"api": {"cost": 0.0}, "debug": {"model": "gpt-6.1-terra", "cost": 0.0}, "verification": {"model": "gpt-5-nano", "cost": 0.1}}}
+    result = _summary_attempt_result(summary, attempt_key="k", pair_id="p", test_name="c", debug_model="gpt-6.1-terra", mode="capture", candidate_order=["gpt-6.1-terra"], candidate_order_index=0, exit_code=0, preflight_failed=False, run_dir=tmp_path, artifact_path=tmp_path / "plan.txt", storage_free_before_bytes=1, storage_free_after_bytes=1, shared_knowledge_cost_for_pair=None)
+    assert result["api_cost"] is None
+    assert result["debug_cost"] is None
+    assert result["verification_cost"] == 0.1
+    assert result["cost_recording_complete"] is False
+
+
+def test_harness_detects_pricing_file_changes(tmp_path, monkeypatch):
+    import data_analysis.run_paired_campaign as campaign
+
+    paths = campaign._harness_hashes()
+    assert "debug_assistant_latest/metrics_db.py" in paths
+    assert "debug_assistant_latest/model_pricing.json" in paths
+    for path in paths:
+        target = tmp_path / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("original")
+    monkeypatch.setattr(campaign, "REPO_ROOT", tmp_path)
+    config = {"harness_sha256": campaign._harness_hashes()}
+    campaign._validate_harness_fingerprint(config)
+    (tmp_path / "debug_assistant_latest/model_pricing.json").write_text("changed")
+    with pytest.raises(ValueError, match="pricing or harness fingerprint changed"):
+        campaign._validate_harness_fingerprint(config)

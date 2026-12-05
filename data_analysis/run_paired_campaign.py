@@ -34,7 +34,6 @@ sys.path.insert(0, str(REPO_ROOT / "debug_assistant_latest"))
 
 from test_discovery import match_pattern  # noqa: E402
 from lab_context import LaneConfigurationError, bootstrap_from_argv, load_lane_config  # noqa: E402
-from metrics_db import _load_model_prices  # noqa: E402
 from runtime_config import OLLAMA_PROVIDER, infer_chat_provider  # noqa: E402
 from provenance import _ollama_model_revisions  # noqa: E402
 from data_analysis.frozen_plan_inputs import (  # noqa: E402
@@ -840,7 +839,12 @@ def _summary_attempt_result(
     api_metrics = metrics.get("api") or {}
     debug_metrics = metrics.get("debug") or {}
     verification_metrics = metrics.get("verification") or {}
-    prices = _load_model_prices()
+    try:
+        prices = json.loads((REPO_ROOT / "debug_assistant_latest" / "model_pricing.json").read_text(encoding="utf-8"))
+        if not isinstance(prices, dict):
+            prices = {}
+    except (OSError, ValueError):
+        prices = {}
     unpriced_roles = []
 
     def recorded_cost(role: str, agent_metrics: dict, fallback_model: str | None = None) -> float | None:
@@ -848,6 +852,9 @@ def _summary_attempt_result(
         if value is None:
             return None
         model_name = agent_metrics.get("model") or fallback_model
+        if not model_name and value == 0:
+            unpriced_roles.append(role)
+            return None
         if model_name and not _is_local_model(model_name):
             pricing = prices.get(model_name)
             try:
@@ -962,6 +969,7 @@ def _recover_completed_attempt(
     recovered_storage_free_bytes: int,
     retry_count: int = 0,
 ) -> dict:
+    _validate_harness_fingerprint(config)
     key = started.get("attempt_key", "<unknown>")
     pair_id = started.get("pair_id")
     case = started.get("test_name")
@@ -1115,6 +1123,7 @@ def _recover_completed_attempt(
         finished_at_utc=progress_rows[-1].get("timestamp"),
         campaign_driver_sha256=started.get("campaign_driver_sha256"),
     )
+    _validate_harness_fingerprint(config)
     return result
 
 
@@ -1265,6 +1274,8 @@ def _task_hashes(cases: list[str]) -> dict[str, str]:
 def _harness_hashes() -> dict[str, str]:
     files = (
         "debug_assistant_latest/runner.py",
+        "debug_assistant_latest/metrics_db.py",
+        "debug_assistant_latest/model_pricing.json",
         "debug_assistant_latest/cli.py",
         "debug_assistant_latest/executor.py",
         "debug_assistant_latest/main.py",
@@ -1292,6 +1303,19 @@ def _harness_hashes() -> dict[str, str]:
         "data_analysis/task_family_map.csv",
     )
     return {name: _sha256_file(REPO_ROOT / name) for name in files}
+
+
+def _validate_harness_fingerprint(config: dict) -> None:
+    expected = config.get("harness_sha256")
+    required = {"debug_assistant_latest/metrics_db.py", "debug_assistant_latest/model_pricing.json"}
+    if not isinstance(expected, dict) or not required.issubset(expected):
+        raise ValueError("Campaign lacks the original pricing and metrics fingerprints; historical costs remain unknown and the campaign cannot be resumed safely")
+    try:
+        current = _harness_hashes()
+    except OSError as exc:
+        raise ValueError("Campaign harness fingerprint could not be read; preserve the attempt and inspect the workspace") from exc
+    if expected != current:
+        raise ValueError("Campaign pricing or harness fingerprint changed; preserve the attempt and restore the pinned files before resuming")
 
 
 def _lane_fingerprint(path: str | Path | None) -> dict[str, Any] | None:
@@ -2202,6 +2226,7 @@ def _run_campaign_locked(args: argparse.Namespace, campaign_lock_fd: int | None)
         if not manifest_path.is_file():
             raise ValueError(f"Cannot resume; campaign manifest is missing: {manifest_path}")
         existing = json.loads(manifest_path.read_text(encoding="utf-8"))
+        _validate_harness_fingerprint(existing)
         if existing != config:
             raise ValueError("Resume configuration differs from campaign.json; use the original cases/models/replicates")
         previous_report_path = root / "campaign_report.json"
@@ -2418,6 +2443,7 @@ def _run_campaign_locked(args: argparse.Namespace, campaign_lock_fd: int | None)
                     if not artifact_path.is_file() or not artifact_path.with_suffix(artifact_path.suffix + ".json").is_file():
                         stop_reason = f"missing captured plan before candidate {model} for {pair_id}"
                         break
+                _validate_harness_fingerprint(config)
                 run_dir = _attempt_run_dir(root, pair_id, model_index, model, retry_counts.get(attempt_key, 0))
                 if run_dir.exists() and any(run_dir.iterdir()):
                     raise ValueError(f"Unrecorded run output exists; inspect before continuing: {run_dir}")
@@ -2522,6 +2548,7 @@ def _run_campaign_locked(args: argparse.Namespace, campaign_lock_fd: int | None)
                         "cost_recording_complete": False,
                         "external_timeout_recovery_complete": recovery_complete,
                     }
+                _validate_harness_fingerprint(config)
                 preflight_failed = _preflight_failed(run_dir, case)
                 if summary is None:
                     stop_reason = f"runner produced no summary for {attempt_key} (exit {completed.returncode})"
@@ -2580,6 +2607,7 @@ def _run_campaign_locked(args: argparse.Namespace, campaign_lock_fd: int | None)
                     shared_knowledge_cost_for_pair=shared_api_cost,
                     campaign_driver_sha256=_sha256_file(Path(__file__)),
                 )
+                _validate_harness_fingerprint(config)
                 if mode == "capture":
                     shared_api_cost = result["source_knowledge_cost"]
                 result.update({
