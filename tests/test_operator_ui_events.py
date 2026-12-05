@@ -32,8 +32,9 @@ def test_job_events_have_stable_order_and_last_event_replay(monkeypatch, tmp_pat
 
     assert first and second
     assert first["id"] == 1 and second["id"] == 2
-    assert jobs.events_after(job["id"], 0) == [first, second]
-    assert jobs.events_after(job["id"], 1) == [second]
+    replayed_second = {**second, "text": "Command started."}
+    assert jobs.events_after(job["id"], 0) == [first, replayed_second]
+    assert jobs.events_after(job["id"], 1) == [replayed_second]
     assert not jobs.job_is_terminal(job["id"])
 
     safe = jobs.add_event(job["id"], {
@@ -83,7 +84,7 @@ def test_progress_projection_is_allowlisted_bounded_and_redacted():
         "phase": "debug",
         "source": "kubectl",
         "level": "command",
-        "text": "$ kubectl get pods --token <redacted>",
+        "text": "Command started.",
     }
     assert output is not None
     assert output["phase"] == "verify" and output["source"] == "verifier"
@@ -93,6 +94,32 @@ def test_progress_projection_is_allowlisted_bounded_and_redacted():
     assert "private prompt" not in json.dumps([command, output])
     assert "private/path" not in json.dumps([command, output])
     assert project_progress({"event": "prompt_captured", "prompt": "never"}, attempt=0, elapsed_s=0) is None
+
+
+def test_progress_never_stores_or_replays_arbitrary_shell_arguments(monkeypatch, tmp_path):
+    _isolated_jobs(monkeypatch, tmp_path)
+    job = jobs.create_job("campaign", {"cases": ["wrong_port"]}, total=1)
+    secret = "example-value-123"
+    command = f'''kubectl create secret generic demo --from-literal=config='{{"password":"{secret}"}}' '''
+    for raw in [
+        {"event": "tool_start", "command": command},
+        {"event": "phase_heartbeat", "last_command": command, "elapsed_s": 10},
+        {"event": "tool_blocked", "reason": command},
+        {"event": "tool_blocked_threshold", "reason": command},
+        {"event": "test_start", "test_name": secret, "technique": secret},
+        {"event": "run_end", "status": secret},
+    ]:
+        event = project_progress({**raw, "phase": "debug"}, attempt=0, elapsed_s=1)
+        assert event is not None
+        assert secret not in json.dumps(event)
+        jobs.add_event(job["id"], event)
+    # Historical rows are protected at replay even though they remain private on disk.
+    jobs.add_event(job["id"], {"t": 2, "attempt": 0, "phase": "debug", "source": "kubectl", "level": "command", "text": f"$ {command}"})
+    jobs.add_event(job["id"], {"t": 3, "attempt": 0, "phase": "debug", "source": "debug", "level": "info", "text": f"Debug active · 10s · {command}"})
+    replay = jobs.events_after(job["id"])
+    assert secret not in json.dumps(replay)
+    assert replay[-2]["text"] == "Command started."
+    assert replay[-1]["text"] == "Debug active · 10s"
 
 
 def test_ground_truth_and_teardown_keep_distinct_status_signals():

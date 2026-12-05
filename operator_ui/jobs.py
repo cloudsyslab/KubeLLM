@@ -11,7 +11,7 @@ import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .events import LEVELS, PHASES, SOURCES, MAX_EVENT_TEXT, redact_text
+from .events import LEVELS, PHASES, SOURCES, MAX_EVENT_TEXT, redact_text, replay_text
 
 from .config import JOBS_DIR, STATE, secure_state_dir
 
@@ -236,7 +236,10 @@ def events_after(job_id: str, last_event_id: int = 0, limit: int = 250) -> list[
             "SELECT event_json FROM job_events WHERE job_id=? AND event_id>? ORDER BY event_id LIMIT ?",
             (job_id, cursor, bounded_limit),
         ).fetchall()
-    return [json.loads(row["event_json"]) for row in rows]
+    records = [json.loads(row["event_json"]) for row in rows]
+    for record in records:
+        record["text"] = replay_text(record.get("text"))
+    return records
 
 
 def job_is_terminal(job_id: str) -> bool:
