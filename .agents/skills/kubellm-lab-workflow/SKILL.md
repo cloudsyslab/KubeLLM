@@ -1,31 +1,24 @@
 ---
 name: kubellm-lab-workflow
-description: Start hands-on KubeLLM work from a workstation with read-only lab context over SSH, then use the Linux lab for relevant diagnostics and isolated validation.
+description: Start KubeLLM work with a read-only SSH check and carry out lab-directed implementation and validation on the Linux lab.
 ---
 
 # KubeLLM lab workflow
 
-## Start with the lab context
+## Check lab context
 
-At the start of hands-on KubeLLM work from a workstation, make a brief read-only SSH connection to the lab. For conceptual discussion that does not depend on current repository or runtime state, stay local.
+At the start of hands-on KubeLLM work from a workstation, connect to the lab over SSH and inspect the hostname, OS, canonical checkout branch and commit, Git status, and registered worktrees. Read `HOST` and `SSH_KEY` in `scripts/lab_ops_native.py` for the configured endpoint and identity. Use batch mode and keep the initial check read-only. For conceptual discussion that does not depend on the lab, work from the available context.
 
-Read `HOST` and `SSH_KEY` in `scripts/lab_ops_native.py` for the configured lab endpoint and identity. Use them for a batch-mode SSH command that reports the lab hostname and OS, `/home/minh/KubeLLM` branch and commit, its short Git status, and its registered worktrees. Keep the probe read-only. Report an unavailable connection and continue with local evidence where possible.
+Compare the lab checkout with the active workline before diagnosing code or runtime differences. If the lab is unavailable, report the connection failure and continue independent read-only work where possible.
 
-Compare the lab commit and branch with the active local worktree before diagnosing a code or runtime difference. The lab's canonical checkout describes its current services. Inspect its code and logs when relevant, but make code changes in the local feature worktree.
+## Work on the lab
 
-## Use the lab for diagnostics
+For work assigned to the lab, use its existing feature worktree or create a separate linked feature worktree under `/home/minh/KubeLLM/.local/operator_ui/worktrees/` as the relevant workflow directs. Preserve the canonical checkout, other worktrees, and their services. Run implementation, tests, and diagnostics on the lab. Record relevant state before changing files, and keep credentials, temporary reports, and raw run data in owner-only scratch space outside Git.
 
-Inspect only the lab services, processes, logs, and artifacts that bear on the task. Check ownership before acting on a service. Do not edit or switch branches in `/home/minh/KubeLLM`, replace its code, or restart a service to test a change. Put temporary reports and transferred files in owner-only scratch space outside tracked data.
+Inspect only the services, processes, logs, and artifacts relevant to the task. Check ownership before acting on a service. For Kubernetes or benchmark work, follow `$kubellm-benchmarks` and select the private lane explicitly. Never infer a lane from the active Kubernetes context or modify another researcher's resources.
 
-For Kubernetes or benchmark work, follow `$kubellm-benchmarks` and its selected private-lane rules. Do not infer a lane from the active Kubernetes context or inspect or change another researcher's resources.
+## Validate and publish
 
-## Validate local code on Linux
+Run the checks required by the repository and the selected workflow in the lab worktree. Record unavailable checks and preserve their output. Make commits and push feature branches from the lab when authorized. A workstation may be used to access GitHub when the lab lacks the required client or authentication.
 
-When Linux validation would answer a question that local tests cannot, create a separate detached worktree from the reviewed base commit under `/home/minh/KubeLLM/.local/operator_ui/worktrees/`. Keep the canonical checkout and its services running as they are.
-
-- If the tested commit is already present on the lab, check out that exact commit in the detached worktree.
-- For uncommitted changes or commits unavailable on the lab, prepare a private transfer archive from the reviewed base. Include `git diff --binary <base>` for committed, staged, and unstaged tracked changes, plus a tar archive of required files from `git ls-files --others --exclude-standard`. Inspect the file list and exclude credentials, local configuration, raw benchmark data, and generated artifacts. Record the base commit and SHA-256 of the complete archive. Transfer it to owner-only lab scratch space over SSH, verify its checksum before extraction, apply the patch to the detached worktree, and unpack added files at their repository paths.
-- Run the relevant Linux checks inside that worktree. Save logs and reports in owner-only scratch space. Cluster-backed checks still require the benchmark skill's explicit private lane and preflight.
-- After validation, inspect the test worktree's status. Remove only the disposable worktree created for this check, and only when it is clean. Preserve the worktree and report its path if useful changes or unexplained files remain.
-
-Keep validation read-only with respect to shared services. If a check requires changing, stopping, or replacing a live service, ask the user before taking that action.
+When transferring existing work from a workstation, preserve its authorship and verify the commit and transfer checksum. Review the file list for credentials, local configuration, generated artifacts, and raw benchmark data. Keep transfer files in owner-only scratch space and preserve uncommitted work in its source checkout.
