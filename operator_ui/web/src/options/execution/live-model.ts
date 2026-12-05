@@ -26,3 +26,9 @@ export function cellState(attempt: JobAttempt | undefined, started: boolean, act
   if (started) return hasError ? "error" : "unknown";
   return "pending";
 }
+
+/** Campaign completion is not evidence that an individual teardown passed. */
+export function teardownSummary(events: { text: string }[]): string {
+  return [...events].reverse().find((event) => /^Teardown (?:completed|failed|did not run)\b/.test(event.text))?.text
+    ?? "No teardown outcome recorded.";
+}
