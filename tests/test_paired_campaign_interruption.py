@@ -170,3 +170,29 @@ def test_missing_role_cost_marks_recording_incomplete(tmp_path):
     assert result["debug_cost"] == 0.4
     assert result["verification_cost"] is None
     assert result["effective_cost_with_shared_knowledge_call"] is None
+
+
+def test_partial_provider_cost_is_reported_without_claiming_complete(tmp_path):
+    from data_analysis.run_paired_campaign import _write_report
+
+    summary = {
+        "status": "PASS", "teardown_status": "passed",
+        "metrics": {"api": {"cost": 0.2}, "debug": {"cost": 0.4}, "verification": {}},
+    }
+    result = _summary_attempt_result(
+        summary, attempt_key="pair__model", pair_id="case__plan_001", test_name="case",
+        debug_model="gpt-5-nano", mode="capture", candidate_order=["gpt-5-nano"],
+        candidate_order_index=0, exit_code=0, preflight_failed=False, run_dir=tmp_path,
+        artifact_path=tmp_path / "plan.txt", storage_free_before_bytes=1,
+        storage_free_after_bytes=1, shared_knowledge_cost_for_pair=None,
+    )
+    config = {"campaign_id": "test", "cases": ["case"], "plan_replicates": 1,
+              "gpu_cost_assumptions": {}, "disk_guard": {"profile": "standard",
+              "minimum_startup_free_bytes": 20_000_000_000,
+              "minimum_before_attempt_free_bytes": 10_000_000_000,
+              "maximum_scheduled_attempts": None}}
+    _write_report(tmp_path, config, [result], ["gpt-5-nano"], None)
+    report = json.loads((tmp_path / "campaign_report.json").read_text())
+    assert report["recorded_provider_cost_usd"] == pytest.approx(0.6)
+    assert report["recorded_provider_cost_complete"] is False
+    assert report["modeled_selected_pipeline_cost_complete"] is False
