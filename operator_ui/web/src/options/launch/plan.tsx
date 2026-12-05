@@ -17,6 +17,7 @@ import { caseFamily, groupCases, humanize } from "@/lib/cases";
 import { buildConfigs, techniqueLabel, type ModelConfig } from "@/lib/explore";
 import { count, duration, pct, usd } from "@/lib/format";
 import { FreshnessBar, LANE, READINESS_TTL_MIN, StatusWord, countdown, freshnessLine, readiness, useFreshness, type Freshness } from "../environment/readiness";
+import { orderCases } from "./case-order";
 
 // The campaign request and its limits, mirrored from operator_ui/config.py
 // validate_campaign; attempt order and labels from worker._campaign_items.
@@ -85,8 +86,6 @@ export function requestBody(plan: Plan) {
     repetitions: plan.repetitions,
   };
 }
-
-export const orderCases = (cases: string[]) => CATALOG.filter((id) => cases.includes(id));
 
 export interface PlannedAttempt {
   sequence: number;

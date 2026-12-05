@@ -6,6 +6,7 @@ import { useNavigate } from "react-router";
 import { api } from "@/api/client";
 import { Button, Tag } from "@/components/ui";
 import { techniqueLabel } from "@/lib/explore";
+import { groupCases } from "@/lib/cases";
 import { count, duration, usd } from "@/lib/format";
 import { CheckMark, GROUPS, LANE, LiveAnnouncer, ScenarioSwitch, freshnessLine, readiness, useFreshness } from "../environment/readiness";
 import {
@@ -16,7 +17,6 @@ import {
   Disclosure,
   EMPTY_PLAN,
   EstimateNote,
-  FAMILIES,
   FamilyName,
   FixedModels,
   GateSummary,
@@ -152,7 +152,7 @@ function ConfirmStep({ plan }: { plan: Plan }) {
   const history = useHistory();
   const est = estimate(plan, history);
   const total = plannedCount(plan);
-  const byFamily = FAMILIES.map((f) => ({ family: f.family, ids: f.cases.map((c) => c.id).filter((id) => plan.cases.includes(id)) })).filter((f) => f.ids.length);
+  const byFamily = groupCases(plan.cases).map((f) => ({ family: f.family, ids: f.cases.map((c) => c.id) }));
   return (
     <div className="grid gap-5">
       <p className="text-[13px] text-fg-2">
