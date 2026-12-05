@@ -2195,7 +2195,11 @@ def _run_campaign_locked(args: argparse.Namespace, campaign_lock_fd: int | None)
                 and args.continue_after_provider_overload
                 and _is_recorded_provider_overload_stop(prior_stop_reason, _read_jsonl(events_path))
             )
-            if prior_stop_reason and not accepted_overload:
+            accepted_storage_stop = (
+                isinstance(prior_stop_reason, str)
+                and prior_stop_reason.startswith("disk safety floor reached before ")
+            )
+            if prior_stop_reason and not accepted_overload and not accepted_storage_stop:
                 if not args.resume_after_recovery:
                     raise ValueError(
                         "Campaign previously stopped with a recorded stop reason: "

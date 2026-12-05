@@ -340,7 +340,6 @@ def _summary(events: list[dict], config: dict, registry: dict) -> dict:
             values = [float(x[field]) for x in rows if x.get(field) is not None]
             return round(statistics.mean(values), 4) if values else None
         return {
-            "scheduled_attempts": len(rows),
             "recorded_slots": len(rows),
             "completed_inference_attempts": len(completed),
             "incomplete_responses": sum(x.get("status") == "incomplete_response" for x in completed),
@@ -447,14 +446,14 @@ def _write_outputs(root: Path, events: list[dict], config: dict, registry: dict)
         rate_text = f"{rate:.3f}" if rate is not None else "—"
         lines.append(
             f"| {model} | {row.get('parameters_billions') or 'undisclosed'} | {row.get('quantization') or 'hosted'} | "
-            f"{row['scheduled_attempts']} | {row['task_successes']} | {rate_text} | "
+            f"{row['recorded_slots']} | {row['task_successes']} | {rate_text} | "
             f"{row['mean_attempt_wall_seconds'] or '—'} | {row['mean_tokens_per_second'] or '—'} |"
         )
     lines.extend(["", "## By capability", "", "| Category | Attempts | Successes | Rate among completed |", "|---|---:|---:|---:|"])
     for category, row in sorted(summary["by_category"].items()):
         rate = row["task_success_rate_among_completed"]
         rate_text = f"{rate:.3f}" if rate is not None else "—"
-        lines.append(f"| {category} | {row['scheduled_attempts']} | {row['task_successes']} | {rate_text} |")
+        lines.append(f"| {category} | {row['recorded_slots']} | {row['task_successes']} | {rate_text} |")
     (root / "summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     os.chmod(root / "summary.md", 0o600)
 
