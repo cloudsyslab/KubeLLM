@@ -22,6 +22,7 @@ No raw tool transcript is included.
 
 | Archive | Retained evidence | Limitation |
 |---|---:|---|
+| [`model-router-v0-2026-11-19/`](model-router-v0-2026-11-19/) | 405 paired exports and two router waves | Exploratory paired study; see archived report for validity and unknown outcomes. |
 | [`gpt5nano-pilot-2026-03_04/`](gpt5nano-pilot-2026-03_04/) | 251 case summaries across 24 attempted runs | Historical, dirty source revisions; the original local analysis reported 82 integrity findings. |
 | [`wrong-port-four-technique-poc-2026-09/`](wrong-port-four-technique-poc-2026-09/) | 10 `wrong_port` runs: 4 knowledge-agent-only, 2 all-steps, 2 step-by-step, 2 single-agent | One case, uneven repeats, dirty source; exploratory architecture evidence only. |
 | [`glm-debug-smoke-pilot-2026-07/`](glm-debug-smoke-pilot-2026-07/) | 6 summaries across 3 cases and 2 attempts | First attempt had 3 errors without Ground Truth/verifier outcomes; second had 2 passes and 1 failure. |
