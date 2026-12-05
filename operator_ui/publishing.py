@@ -350,13 +350,21 @@ def _prepare_preview(campaign_job_id: str) -> dict:
     base_explorer = _show_at(target["base_sha"], explorer_path)
     base_data = _show_at(target["base_sha"], data_path)
     explorer_text = base_explorer.decode("utf-8")
-    marker = "\n\nNew sanitized packs use `scripts/archive_exploratory_run.py`"
-    if marker not in explorer_text:
+    table_header = "| Archive | Retained evidence | Limitation |"
+    if explorer_text.count(table_header) != 1:
         raise RuntimeError("The exploratory archive index has changed; update the publication flow before continuing.")
     row = (
-        f"\n| [`{pack_name}/`]({pack_name}/) | {observed_cases} case outcomes across {len(exported)} exported attempts | "
+        f"| [`{pack_name}/`]({pack_name}/) | {observed_cases} case {'outcome' if observed_cases == 1 else 'outcomes'} across {len(exported)} exported {'attempt' if len(exported) == 1 else 'attempts'} | "
         f"Operator campaign; {gt_known} configured Ground Truth outcome(s) known; {excluded_attempts} attempt(s) lacked exportable structure and {unstarted} planned attempt(s) were not started. |")
-    new_explorer_text = explorer_text.replace(marker, row + marker, 1)
+    lines = explorer_text.splitlines(keepends=True)
+    table_start = next(index for index, line in enumerate(lines) if line.rstrip("\r\n") == table_header)
+    if table_start + 1 >= len(lines) or not re.fullmatch(r"\|(?:\s*:?-+:?\s*\|)+\s*", lines[table_start + 1].rstrip("\r\n")):
+        raise RuntimeError("The exploratory archive index table has changed; update the publication flow before continuing.")
+    table_end = table_start + 2
+    while table_end < len(lines) and lines[table_end].startswith("|"):
+        table_end += 1
+    lines.insert(table_end, row + "\n")
+    new_explorer_text = "".join(lines)
     data_text = base_data.decode("utf-8")
     link_line = (
         f"\n\nThe [{pack_name}](exploratory/{pack_name}/README.md) operator campaign is an exploratory, "

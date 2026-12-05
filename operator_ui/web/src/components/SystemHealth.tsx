@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
 import { ArrowUpRight, ChevronRight } from "lucide-react";
 import { Popover } from "radix-ui";
@@ -328,12 +328,20 @@ function FixtureSystemHealth({ side = "right", onNavigate }: { side?: "right" | 
 }
 
 function ApiSystemHealth({ side = "right", onNavigate }: { side?: "right" | "top"; onNavigate?: () => void }) {
-  const topology = useQuery({ queryKey: ["topology"], queryFn: api.topology, refetchInterval: 5_000, staleTime: 0, retry: 0 });
-  const telemetry = useQuery({ queryKey: ["telemetry"], queryFn: api.telemetry, refetchInterval: 2_000, staleTime: 0, retry: 0 });
+  const [open, setOpen] = useState(false);
+  const queryClient = useQueryClient();
+  const topology = useQuery({ queryKey: ["topology"], queryFn: api.topology, refetchInterval: open ? 5_000 : 15_000, staleTime: 0, retry: 0 });
+  const telemetry = useQuery({ queryKey: ["telemetry"], queryFn: api.telemetry, refetchInterval: open ? 2_000 : 10_000, staleTime: 0, retry: 0 });
   const jobsQuery = useQuery({ queryKey: ["operator-jobs"], queryFn: api.jobs, refetchInterval: 1_500, staleTime: 0, retry: 0 });
   const overviewQuery = useQuery({ queryKey: ["operator-overview"], queryFn: api.overview, refetchInterval: 10_000, staleTime: 0, retry: 0 });
-  const [open, setOpen] = useState(false);
   const go = () => { setOpen(false); onNavigate?.(); };
+  const changeOpen = (next: boolean) => {
+    setOpen(next);
+    if (next) {
+      void queryClient.invalidateQueries({ queryKey: ["topology"] });
+      void queryClient.invalidateQueries({ queryKey: ["telemetry"] });
+    }
+  };
   const jobs = [...(jobsQuery.data ?? [])].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
   const active = jobs.find((job) => ["queued", "running", "stop_requested"].includes(job.status));
   const selected = (topology.data as TopologySnapshot | undefined)?.selected_profile;
@@ -358,7 +366,7 @@ function ApiSystemHealth({ side = "right", onNavigate }: { side?: "right" | "top
   const attention = signals.filter((signal) => signal.level === "attention").length;
   const summary = `System health: ${attention ? `${attention} need${attention === 1 ? "s" : ""} attention` : "no reported attention"}. ${signals.map((signal) => `${signal.label} ${signal.word}`).join("; ")}. Show details`;
   return (
-    <Popover.Root open={open} onOpenChange={setOpen}>
+    <Popover.Root open={open} onOpenChange={changeOpen}>
       <Popover.Trigger asChild>
         <button type="button" aria-label={summary} className="group mx-3 mb-3 grid cursor-pointer gap-1.5 rounded-md border border-line px-3 py-2.5 text-left transition-colors hover:border-line-strong hover:bg-surface-2/60 data-[state=open]:border-line-strong data-[state=open]:bg-surface-2">
           <span className="flex items-center gap-2"><span className="label !text-[10px]">Health</span><Tag tone="neutral">Live</Tag><ChevronRight className="ml-auto size-3.5 text-fg-3" strokeWidth={1.75} aria-hidden /></span>

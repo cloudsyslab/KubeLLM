@@ -15,7 +15,6 @@ LEVELS = {"info", "command", "output", "warn", "error", "pass", "fail"}
 MAX_PROGRESS_LINE_BYTES = 256 * 1024
 MAX_PROGRESS_CHUNK_BYTES = 1024 * 1024
 MAX_EVENT_TEXT = 600
-MAX_COMMAND_TEXT = 240
 
 _ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))")
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
@@ -46,6 +45,43 @@ def redact_text(value: object, *, limit: int = MAX_EVENT_TEXT) -> str:
     return text[:limit].strip()
 
 
+def replay_text(text: object) -> str:
+    """Fail closed for legacy event text, which may contain arbitrary shell data."""
+    if not isinstance(text, str):
+        return "Recorded event details withheld."
+    if re.fullmatch(r"Attempt [1-9][0-9]* started · [a-z][a-z0-9_]{0,100} · (?:allStepsAtOnce|stepByStep|singleAgent|knowledgeAgentOnly)", text):
+        return text
+    if text.startswith("$ ") or text == "Command started.":
+        return "Command started."
+    heartbeat = re.fullmatch(r"(Setup|Knowledge|Debug|Verify|Truth|Teardown) active(?: · ([0-9]{1,7})s)?(?: · .*|)", text)
+    if heartbeat:
+        return f"{heartbeat[1]} active" + (f" · {heartbeat[2]}s" if heartbeat[2] else "")
+    patterns = (
+        r"(?:Fixture setup|Runner preflight) (?:started|completed|failed)\.",
+        r"(?:Setup|Knowledge|Debug|Verify|Truth|Teardown) phase (?:started|completed|failed; inspect the sanitized attempt summary)\.",
+        r"Command completed(?: · exit -?[0-9]{1,10})?",
+        r"Command execution failed(?: \(exit -?[0-9]{1,10}\))?\.",
+        r"Command timed out(?: after [0-9.]{1,20}s)?\.",
+        r"Configured Ground Truth check started(?: \(after (?:debug|verification)\))?\.",
+        r"Ground Truth: (?:PASS|FAIL|UNKNOWN)",
+        r"(?:Teardown completed\.|Teardown failed; inspect the runner report\.|Teardown did not run because the fixture did not start\.)",
+        r"Runner (?:attempt started|error; inspect the sanitized attempt summary|attempt was interrupted)\.",
+        r"Runner finished: (?:PASS|FAIL|ERROR|TIMEOUT|UNKNOWN)(?: · [0-9.]{1,20}s)?\.",
+        r"Runner process ended with status (?:PASS|FAIL|ERROR|TIMEOUT|UNKNOWN)\.",
+    )
+    fixed = {
+        "Command blocked by the runner.", "Runner stopped after repeated blocked commands.",
+        "Preflight started.", "Environment preparation started.", "Readiness checks passed.",
+        "Environment checks passed.", "Readiness checks found blockers.",
+        "One or more required checks need attention.", "Run environment readiness again before launching a campaign.",
+        "Stopped between attempts; completed results are preserved.", "Stopped after the current readiness check.",
+        "Campaign finished. Review per-case Ground Truth, Verification, and integrity separately.",
+        "Unsupported operator task.", "The operator task stopped unexpectedly. Recorded outputs are preserved.",
+        "Attempt started.",
+    }
+    return text if text in fixed or any(re.fullmatch(pattern, text) for pattern in patterns) else "Recorded event details withheld."
+
+
 def _phase(raw: dict[str, Any]) -> str:
     value = raw.get("phase")
     if not isinstance(value, str):
@@ -61,7 +97,7 @@ def _phase(raw: dict[str, Any]) -> str:
         return "truth"
     if str(event).startswith("preflight") or str(event).startswith("setup"):
         return "setup"
-    if event in {"test_end", "run_end"} and raw.get("teardown_status") not in {None, "not_run"}:
+    if event == "test_end" and raw.get("teardown_status") in {"passed", "failed", "not_run"}:
         return "teardown"
     return "setup"
 
@@ -97,26 +133,23 @@ def _text_level(raw: dict[str, Any], phase: str) -> tuple[str, str] | None:
             return "error", f"{phase.replace('_', ' ').title()} phase failed; inspect the sanitized attempt summary."
         return "info", f"{phase.replace('_', ' ').title()} phase completed."
     if event == "phase_heartbeat":
-        command = redact_text(raw.get("last_command"), limit=MAX_COMMAND_TEXT)
         elapsed = raw.get("elapsed_s")
-        suffix = f" · {command}" if command else ""
-        if isinstance(elapsed, (int, float)):
-            return "info", f"{phase.replace('_', ' ').title()} active · {elapsed:.0f}s{suffix}"
-        return "info", f"{phase.replace('_', ' ').title()} active{suffix}"
+        if type(elapsed) in (int, float) and math.isfinite(elapsed) and 0 <= elapsed <= 1_000_000:
+            return "info", f"{phase.title()} active · {elapsed:.0f}s"
+        return "info", f"{phase.title()} active"
     if event == "tool_start":
-        command = redact_text(raw.get("command"), limit=MAX_COMMAND_TEXT)
-        if not command:
+        if not isinstance(raw.get("command"), str) or not raw["command"].strip():
             return None
-        return "command", f"$ {command}"
+        return "command", "Command started."
     if event == "tool_end":
         code = raw.get("exit_code")
         suffix = f" · exit {code}" if isinstance(code, int) else ""
         return "output", "Command completed" + suffix
     if event in {"tool_error", "tool_timeout", "tool_blocked", "tool_blocked_threshold"}:
         if event == "tool_blocked":
-            return "warn", redact_text(raw.get("reason") or "Command blocked by the runner.")
+            return "warn", "Command blocked by the runner."
         if event == "tool_blocked_threshold":
-            return "error", redact_text(raw.get("reason") or "Runner stopped after repeated blocked commands.")
+            return "error", "Runner stopped after repeated blocked commands."
         if event == "tool_timeout":
             timeout = raw.get("timeout_s")
             return "warn", f"Command timed out{f' after {timeout:g}s' if isinstance(timeout, (int, float)) else ''}."
@@ -127,7 +160,7 @@ def _text_level(raw: dict[str, Any], phase: str) -> tuple[str, str] | None:
         return "error", f"Command execution failed{suffix}."
     if event in {"ground_truth_checkpoint_start", "ground_truth_start"}:
         stage = raw.get("stage")
-        suffix = f" ({redact_text(stage, limit=40).replace('_', ' ')})" if stage else ""
+        suffix = f" ({stage.replace('_', ' ')})" if stage in ("after_debug", "after_verification") else ""
         return "info", f"Configured Ground Truth check started{suffix}."
     if event in {"ground_truth_checkpoint_end", "ground_truth_end"}:
         passed = raw.get("passed")
@@ -135,13 +168,13 @@ def _text_level(raw: dict[str, Any], phase: str) -> tuple[str, str] | None:
         level = "pass" if passed is True else "fail" if passed is False else "info"
         return level, f"Ground Truth: {status_text}"
     if event == "test_start":
-        case = redact_text(raw.get("test_name"), limit=100)
-        technique = redact_text(raw.get("technique"), limit=60)
-        return "info", f"Runner started{f' {case}' if case else ''}{f' · {technique}' if technique else ''}."
+        return "info", "Runner attempt started."
     if event == "test_end":
-        runner_status = redact_text(raw.get("status"), limit=24) or "finished"
+        runner_status = str(raw.get("status", "")).upper()
+        if runner_status not in {"PASS", "FAIL", "ERROR", "TIMEOUT", "UNKNOWN"}:
+            runner_status = "UNKNOWN"
         duration = raw.get("duration_s")
-        suffix = f" · {duration:.1f}s" if isinstance(duration, (int, float)) else ""
+        suffix = f" · {duration:.1f}s" if type(duration) in (int, float) and math.isfinite(duration) and 0 <= duration <= 1_000_000 else ""
         teardown_status = raw.get("teardown_status")
         if teardown_status in {"passed", "failed", "not_run"}:
             level = "error" if teardown_status == "failed" else "info"
@@ -157,7 +190,8 @@ def _text_level(raw: dict[str, Any], phase: str) -> tuple[str, str] | None:
     if event == "test_interrupted":
         return "warn", "Runner attempt was interrupted."
     if event == "run_end":
-        return "info", f"Runner process ended with status {redact_text(raw.get('status'), limit=24) or 'unknown'}."
+        run_status = str(raw.get("status", "")).upper()
+        return "info", f"Runner process ended with status {run_status if run_status in {'PASS', 'FAIL', 'ERROR', 'TIMEOUT', 'UNKNOWN'} else 'UNKNOWN'}."
     return None
 
 

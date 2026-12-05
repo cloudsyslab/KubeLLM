@@ -6,6 +6,7 @@ import { useNavigate } from "react-router";
 import { api } from "@/api/client";
 import { Button, Tag } from "@/components/ui";
 import { techniqueLabel } from "@/lib/explore";
+import { groupCases } from "@/lib/cases";
 import { count, duration, usd } from "@/lib/format";
 import { CheckMark, GROUPS, LANE, LiveAnnouncer, ScenarioSwitch, freshnessLine, readiness, useFreshness } from "../environment/readiness";
 import {
@@ -16,7 +17,6 @@ import {
   Disclosure,
   EMPTY_PLAN,
   EstimateNote,
-  FAMILIES,
   FamilyName,
   FixedModels,
   GateSummary,
@@ -120,15 +120,15 @@ function ReadinessGroups() {
   return (
     <div className="grid gap-2.5">
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-        <span className="label">Readiness · {LANE.profile}</span>
-        {fresh.state === "blocked" && (
+        <span className="label">Readiness · {api.isLive ? "selected lane" : LANE.profile}</span>
+        {!api.isLive && fresh.state === "blocked" && (
           <Button size="sm" variant="ghost" onClick={readiness.prepare}>
             Prepare environment <span className="font-mono text-[10px] tracking-[0.06em] text-fg-3 uppercase">Demo</span>
           </Button>
         )}
       </div>
       <ul className="grid gap-x-6 gap-y-1 sm:grid-cols-3">
-        {GROUPS.map((g) => {
+        {GROUPS.filter((g) => !api.isLive || (active ? active.target : checks).some((c) => c.group === g.id)).map((g) => {
           const inGroup = (active ? active.done : checks).filter((c) => c.group === g.id);
           const running = active?.current?.group === g.id;
           const worst = inGroup.find((c) => c.level === "block") ?? inGroup.find((c) => c.level === "warn") ?? inGroup[0];
@@ -152,11 +152,11 @@ function ConfirmStep({ plan }: { plan: Plan }) {
   const history = useHistory();
   const est = estimate(plan, history);
   const total = plannedCount(plan);
-  const byFamily = FAMILIES.map((f) => ({ family: f.family, ids: f.cases.map((c) => c.id).filter((id) => plan.cases.includes(id)) })).filter((f) => f.ids.length);
+  const byFamily = groupCases(plan.cases).map((f) => ({ family: f.family, ids: f.cases.map((c) => c.id) }));
   return (
     <div className="grid gap-5">
       <p className="text-[13px] text-fg-2">
-        {count(total)} {total === 1 ? "attempt runs" : "attempts run"} one at a time on <span className="ident">{LANE.profile}</span> through the canonical runner, in this order.
+        {count(total)} {total === 1 ? "attempt runs" : "attempts run"} one at a time on <span className="ident">{api.isLive ? "the selected lane" : LANE.profile}</span> through the canonical runner, in this order.
       </p>
 
       {/* The rail holds the estimate on wide screens; phones see it here. */}

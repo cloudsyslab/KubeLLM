@@ -7,6 +7,7 @@ import type { OperatorJob, ReadinessCheckResult } from "@/api/types";
 import { Segmented, Tag, Tip } from "@/components/ui";
 import { DEMO_NOW, JOBS, type DemoJob } from "@/demo/jobs";
 import { BLOCKED_CHECKS, GROUPS, LANE, READINESS_TTL_MIN, READY_CHECKS, summarize, type CheckLevel, type ReadinessCheck } from "@/demo/readiness";
+import { checkGroup } from "./checkGroup";
 
 // Shared demo readiness for the Environment and New campaign options.
 //
@@ -420,15 +421,7 @@ export function useFreshness() {
 }
 
 function fromOperatorCheck(check: ReadinessCheckResult): ReadinessCheck {
-  const name = check.name.toLowerCase();
-  const group = name.includes("provider") || name.includes("adapter") ? "providers"
-    : name.includes("repo") || name.includes("checkout") ? "repo"
-      : name.includes("venv") || name.includes("python") || name.includes("pytest") ? "venv"
-        : name.includes("artifact") || name.includes("path") || name.includes("disk") ? "artifacts"
-          : name.includes("kubeconfig") || name.includes("lane_config") ? "kubeconfig"
-            : name.includes("rag") ? "rag"
-              : name.includes("pgvector") || name.includes("database") || name.includes("db_") ? "pgvector"
-                : name.includes("runner") || name.includes("ground_truth") || name.includes("case_catalog") ? "static" : "live";
+  const group = checkGroup(check.name);
   const level: CheckLevel = check.status === "skip" ? "skip" : check.status === "pass" ? "pass" : check.blocking ? "block" : "warn";
   return { id: check.name, group, label: check.label, level, detail: check.detail ?? check.hint ?? "", ms: check.duration_ms ?? 0, repairable: false, commands: check.commands };
 }
@@ -544,13 +537,18 @@ export function RunActions({ className, size = "md" }: { className?: string; siz
 
 /** What preparation may change, and what it never touches. */
 export function RepairScope({ className, highlight }: { className?: string; highlight?: string[] }) {
+  const liveDescriptions: Record<string, string> = {
+    minikube_profile: "Starts and verifies the explicitly selected lane's profile.",
+    rag_api: "Starts a RAG API for the selected checkout and lane.",
+    pgvector: "Starts the selected lane's own pgvector container.",
+  };
   return (
     <div className={clsx("grid gap-2", className)}>
       <ul className="grid gap-2">
         {REPAIRS.map((r) => (
           <li key={r.name} className={clsx("grid gap-0.5 border-l-2 pl-3 text-[12.5px]", highlight?.includes(r.name) ? "border-warn" : "border-line")}>
             <span className="font-medium text-fg">{r.label}</span>
-            <span className="text-fg-2">{r.does}</span>
+            <span className="text-fg-2">{api.isLive ? liveDescriptions[r.name] ?? r.does : r.does}</span>
             <span className="text-fg-3">{r.limit}</span>
           </li>
         ))}
@@ -627,6 +625,7 @@ export function LiveAnnouncer() {
 }
 
 export function LaneFacts({ className, dense }: { className?: string; dense?: boolean }) {
+  if (api.isLive) return <p className={clsx("text-[12.5px] text-fg-3", className)}>The operator uses its explicitly configured private lane. Identity details are not returned by the readiness API.</p>;
   const rows: [string, ReactNode][] = [
     ["Profile", <span className="ident text-fg">{LANE.profile}</span>],
     ["Selector", <span className="ident">{LANE.selector}</span>],

@@ -80,6 +80,44 @@ def test_operator_requires_login_for_api_and_checks_write_origin(monkeypatch, tm
         assert "set-cookie" not in page.headers
 
 
+def test_explorer_refresh_bypasses_the_result_cache(monkeypatch, tmp_path):
+    _isolated_paths(monkeypatch, tmp_path)
+    password = "an operator password with enough length"
+    auth.create_auth(password)
+    refresh_requests = []
+
+    def all_runs(*, force_refresh=False):
+        refresh_requests.append(force_refresh)
+        return []
+
+    monkeypatch.setattr(app, "all_runs", all_runs)
+    with TestClient(app.app) as client:
+        client.post("/api/login", json={"password": password}, headers={"origin": "http://testserver"})
+        assert client.get("/api/explorer").json() == {"runs": []}
+        assert client.get("/api/explorer?refresh=true").json() == {"runs": []}
+
+    assert refresh_requests == [False, True]
+
+
+def test_campaign_is_not_started_without_fresh_ready_preflight(monkeypatch, tmp_path):
+    _isolated_paths(monkeypatch, tmp_path)
+    password = "an operator password with enough length"
+    auth.create_auth(password)
+    monkeypatch.setattr(app, "_readiness_fresh", lambda: False)
+    started = []
+    monkeypatch.setattr(app, "_new_worker", lambda *args: started.append(args))
+    with TestClient(app.app) as client:
+        origin = {"origin": "http://testserver"}
+        assert client.post("/api/login", json={"password": password}, headers=origin).status_code == 200
+        response = client.post("/api/campaign", headers=origin, json={
+            "cases": ["wrong_port"], "techniques": ["allStepsAtOnce"],
+            "debug_models": ["gpt-6-luna"], "repetitions": 1,
+        })
+    assert response.status_code == 409
+    assert "preflight" in response.json()["detail"]
+    assert not started
+
+
 def test_job_event_stream_replays_after_last_event_id(monkeypatch, tmp_path):
     _isolated_paths(monkeypatch, tmp_path)
     password = "another operator password"
@@ -493,6 +531,7 @@ def test_publish_preview_exports_allowlisted_files_and_pushes_only_reviewed_path
         "# Exploratory run archive\n\nExisting packs remain separate.\n\n"
         "| Archive | Retained evidence | Limitation |\n|---|---|---|\n"
         "| [`prior/`](prior/) | old evidence | incomplete |\n\n"
+        "Another archive is described in a separate paragraph.\n\n"
         "New sanitized packs use `scripts/archive_exploratory_run.py` and keep raw evidence private.\n"
     )
     data_readme = "# Benchmark data catalog\n\nCanonical runs stay separate.\n"
@@ -575,6 +614,10 @@ def test_publish_preview_exports_allowlisted_files_and_pushes_only_reviewed_path
     assert all(item["path"].startswith("data/") for item in preview["files"])
     assert preview["target"]["base_branch"] == "main"
     assert preview["target"]["branch"].startswith("codex/operator-results/aaaaaaaa-")
+    index = publishing.read_preview_file(campaign_id, "data/exploratory/README.md")
+    assert "| [`prior/`](prior/) | old evidence | incomplete |\n| [`operator-campaign-" in index
+    assert "1 case outcome across 1 exported attempt |" in index
+    assert "not started. |\n\nAnother archive is described" in index
     reviewed_readme = next(item["path"] for item in preview["files"] if item["path"].endswith("/README.md") and "operator-campaign-" in item["path"])
     assert publishing.read_preview_file(campaign_id, reviewed_readme).startswith("# operator-campaign-")
     try:

@@ -191,7 +191,7 @@ export default function LaneHealth() {
         <div className="grid content-start gap-2">
           <div className="flex items-center gap-2">
             <span className="label">Lane</span>
-            <span className="ident text-[13px] text-fg">{LANE.profile}</span>
+            <span className="ident text-[13px] text-fg">{api.isLive ? "Selected lane" : LANE.profile}</span>
             <Tag>Private</Tag>
           </div>
           <LaneFacts dense />

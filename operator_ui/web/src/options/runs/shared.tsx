@@ -43,7 +43,11 @@ export function runTime(runId: string): number | null {
 export const verifierRate = (run: RunWithCases) => (run.verification_comparable ? run.verification_correct / run.verification_comparable : null);
 
 export function useRunViews() {
-  const query = useQuery({ queryKey: ["explorer"], queryFn: api.explorerRuns });
+  const query = useQuery({
+    queryKey: ["explorer"],
+    queryFn: api.isLive ? api.refreshExplorerRuns : api.explorerRuns,
+    staleTime: api.isLive ? 0 : 5 * 60_000,
+  });
   const data = query.data;
   const built = useMemo(() => {
     if (!data) return { views: [] as RunView[], configs: [] as ModelConfig[], byRef: new Map<string, RunView>() };
