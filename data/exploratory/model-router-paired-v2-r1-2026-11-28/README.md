@@ -6,7 +6,7 @@ Recorded runner status is 181 PASS, 93 FAIL, 90 TIMEOUT, and 41 ERROR. Final Gro
 
 One Ground Truth integrity mismatch was recorded across the two checkpoints. Four external timeout recoveries lack the usual summary file and remain represented in the attempt ledger. The source history contains 42 recovery records. Their attempt outcomes remain represented in the data; recovery records remain with the source evidence on the lab.
 
-The source report records $8.7641 in provider costs and explicitly marks four attempts incomplete. All 27 GPT-6.1 Terra attempts also lack a configured model price: their recorded debug cost is zero despite 866,469 debug tokens, and the source runner logged an unknown-price warning. At least 31 distinct attempts therefore have incomplete provider-cost coverage. The recorded total is partial, and the original per-attempt values remain unchanged in the archive. Local GPU usage is measured separately and is not priced in this total.
+The source report records a $8.7641 token-based cost estimate and explicitly marks four attempts incomplete. All 27 GPT-6.1 Terra attempts also lack a configured model price: their recorded debug cost is zero despite 866,469 debug tokens, and the source runner logged an unknown-price warning. At least 31 distinct attempts therefore have incomplete provider-cost coverage. The recorded estimate is partial; actual provider billing and Terra costs are unavailable. The original per-attempt values remain unchanged in the archive. Local GPU usage is measured separately and is not priced in this total.
 
 | DebugAgent | Attempts | Final Ground Truth pass | Final Ground Truth fail | Final Ground Truth unknown |
 | --- | ---: | ---: | ---: | ---: |
