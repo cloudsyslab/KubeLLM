@@ -196,3 +196,26 @@ def test_partial_provider_cost_is_reported_without_claiming_complete(tmp_path):
     assert report["recorded_provider_cost_usd"] == pytest.approx(0.6)
     assert report["recorded_provider_cost_complete"] is False
     assert report["modeled_selected_pipeline_cost_complete"] is False
+
+
+def test_unpriced_hosted_model_cost_is_unknown_and_priced_roles_are_preserved(tmp_path):
+    summary = {
+        "status": "PASS", "teardown_status": "passed",
+        "metrics": {
+            "api": {"model": "gpt-5-mini", "cost": 0.2},
+            "debug": {"model": "gpt-6.1-terra", "cost": 0.0, "input_tokens": 1000, "output_tokens": 100},
+            "verification": {"model": "gpt-5-nano", "cost": 0.1},
+        },
+    }
+    result = _summary_attempt_result(
+        summary, attempt_key="key", pair_id="pair", test_name="case", debug_model="gpt-6.1-terra",
+        mode="capture", candidate_order=["gpt-6.1-terra"], candidate_order_index=0,
+        exit_code=0, preflight_failed=False, run_dir=tmp_path, artifact_path=tmp_path / "plan.txt",
+        storage_free_before_bytes=1, storage_free_after_bytes=1, shared_knowledge_cost_for_pair=None,
+    )
+    assert result["api_cost"] == 0.2
+    assert result["debug_cost"] is None
+    assert result["verification_cost"] == 0.1
+    assert result["unpriced_model_roles"] == ["debug"]
+    assert result["cost_recording_complete"] is False
+    assert result["effective_cost_with_shared_knowledge_call"] is None

@@ -11,6 +11,7 @@ import argparse
 import fcntl
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -33,6 +34,7 @@ sys.path.insert(0, str(REPO_ROOT / "debug_assistant_latest"))
 
 from test_discovery import match_pattern  # noqa: E402
 from lab_context import LaneConfigurationError, bootstrap_from_argv, load_lane_config  # noqa: E402
+from metrics_db import _load_model_prices  # noqa: E402
 from runtime_config import OLLAMA_PROVIDER, infer_chat_provider  # noqa: E402
 from provenance import _ollama_model_revisions  # noqa: E402
 from data_analysis.frozen_plan_inputs import (  # noqa: E402
@@ -838,20 +840,35 @@ def _summary_attempt_result(
     api_metrics = metrics.get("api") or {}
     debug_metrics = metrics.get("debug") or {}
     verification_metrics = metrics.get("verification") or {}
+    prices = _load_model_prices()
+    unpriced_roles = []
+
+    def recorded_cost(role: str, agent_metrics: dict, fallback_model: str | None = None) -> float | None:
+        value = agent_metrics.get("cost")
+        if value is None:
+            return None
+        model_name = agent_metrics.get("model") or fallback_model
+        if model_name and not _is_local_model(model_name):
+            pricing = prices.get(model_name)
+            try:
+                rates = (float(pricing["input_per_1k"]), float(pricing["output_per_1k"]))
+                valid_price = all(math.isfinite(rate) and rate >= 0 for rate in rates)
+            except (KeyError, TypeError, ValueError, OverflowError):
+                valid_price = False
+            if not valid_price:
+                unpriced_roles.append(role)
+                return None
+        return float(value)
+
+    api_cost = recorded_cost("api", api_metrics)
+    debug_cost = recorded_cost("debug", debug_metrics, debug_model)
+    verification_cost = recorded_cost("verification", verification_metrics)
     cost_recording_complete = (
         summary.get("cost_recording_complete", True) is True
-        and all(agent.get("cost") is not None for agent in (api_metrics, debug_metrics, verification_metrics))
+        and all(cost is not None for cost in (api_cost, debug_cost, verification_cost))
     )
-
-    def recorded_cost(agent_metrics: dict) -> float | None:
-        value = agent_metrics.get("cost")
-        return float(value) if value is not None else None
-
-    api_cost = recorded_cost(api_metrics)
     source_knowledge_cost = api_cost if mode == "capture" else None
     shared_cost = source_knowledge_cost if mode == "capture" else shared_knowledge_cost_for_pair
-    debug_cost = recorded_cost(debug_metrics)
-    verification_cost = recorded_cost(verification_metrics)
     effective_cost = (
         shared_cost + debug_cost + verification_cost
         if cost_recording_complete and shared_cost is not None and debug_cost is not None and verification_cost is not None
@@ -875,6 +892,7 @@ def _summary_attempt_result(
         "debug_agent_timed_out": _summary_indicates_debug_agent_timeout(summary),
         "teardown_status": summary.get("teardown_status"),
         "cost_recording_complete": cost_recording_complete,
+        "unpriced_model_roles": unpriced_roles,
         "external_timeout_recovery_complete": summary.get("external_timeout_recovery_complete"),
         "ground_truth_configured": bool(summary.get("ground_truth_configured")),
         "ground_truth_passed": summary.get("ground_truth_passed"),
@@ -1721,7 +1739,7 @@ def _write_report(root: Path, config: dict, attempts: list[dict], models: list[s
         "",
         f"Cases: {len(config['cases'])}  |  plan replicates per case: {config['plan_replicates']}  |  candidates: {len(models)}",
         f"Completed attempts: {len(attempts)}  |  Ground Truth scored: {len(scored)}",
-        f"Recorded provider cost: ${recorded_provider_cost:.4f}  |  modeled selected-pipeline cost: ${report['modeled_selected_pipeline_cost_usd']:.4f}"
+        f"Recorded token-based cost estimate: ${recorded_provider_cost:.4f}  |  modeled selected-pipeline cost: ${report['modeled_selected_pipeline_cost_usd']:.4f}"
         + (f"  |  incomplete attempt costs: {cost_incomplete_attempts}" if cost_incomplete_attempts else ""),
         f"Post-verification GT integrity mismatches: {report['ground_truth_integrity_mismatches']}",
         f"Stop reason: {stop_reason or 'campaign schedule completed'}",
@@ -1737,7 +1755,7 @@ def _write_report(root: Path, config: dict, attempts: list[dict], models: list[s
         ),
         "",
         "Prediction success is Ground Truth immediately after DebugAgent. VerificationAgent judgment accuracy is scored against that label; a second Ground Truth checkpoint after verification audits whether the observational verifier left task state unchanged. Unknown labels are excluded, never treated as failures. Pooled rate weights every scored attempt; equal-task rate averages each task's rate equally. "
-        + ("This wave replays frozen KnowledgeAgent plans and does not make a KnowledgeAgent API call; recorded and modeled costs cover only each candidate's DebugAgent and fixed verifier execution. The prior plan-generation cost is outside this wave." if config.get("plan_source") == "frozen_knowledge_agent_plans" else "Modeled candidate cost includes the shared KnowledgeAgent call, DebugAgent, and verifier per selected production attempt, including spending on failed attempts. Recorded provider cost counts the actual KnowledgeAgent capture once per pair and every candidate's recorded DebugAgent and verifier costs.")
+        + ("This wave replays frozen KnowledgeAgent plans and does not make a KnowledgeAgent API call; recorded and modeled costs cover only each candidate's DebugAgent and fixed verifier execution. The prior plan-generation cost is outside this wave." if config.get("plan_source") == "frozen_knowledge_agent_plans" else "Modeled candidate cost includes the shared KnowledgeAgent call, DebugAgent, and verifier per selected production attempt, including spending on failed attempts. Recorded token-based cost estimates count the KnowledgeAgent capture once per pair and every candidate's DebugAgent and verifier usage; they are not provider invoices.")
         + " GPU costs are added only when explicit assumptions are supplied.",
         "",
         "| Debug model | GT attempts | Pooled GT success | Equal-task GT success | Mean modeled cost | Cost per success | Verifier accuracy | Mean warm-up (s) | Perfect tasks |",
