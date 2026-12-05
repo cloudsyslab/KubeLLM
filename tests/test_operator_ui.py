@@ -616,6 +616,7 @@ def test_publish_preview_exports_allowlisted_files_and_pushes_only_reviewed_path
     assert preview["target"]["branch"].startswith("codex/operator-results/aaaaaaaa-")
     index = publishing.read_preview_file(campaign_id, "data/exploratory/README.md")
     assert "| [`prior/`](prior/) | old evidence | incomplete |\n| [`operator-campaign-" in index
+    assert "1 case outcome across 1 exported attempt |" in index
     assert "not started. |\n\nAnother archive is described" in index
     reviewed_readme = next(item["path"] for item in preview["files"] if item["path"].endswith("/README.md") and "operator-campaign-" in item["path"])
     assert publishing.read_preview_file(campaign_id, reviewed_readme).startswith("# operator-campaign-")

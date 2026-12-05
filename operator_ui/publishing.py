@@ -354,7 +354,7 @@ def _prepare_preview(campaign_job_id: str) -> dict:
     if explorer_text.count(table_header) != 1:
         raise RuntimeError("The exploratory archive index has changed; update the publication flow before continuing.")
     row = (
-        f"| [`{pack_name}/`]({pack_name}/) | {observed_cases} case outcomes across {len(exported)} exported attempts | "
+        f"| [`{pack_name}/`]({pack_name}/) | {observed_cases} case {'outcome' if observed_cases == 1 else 'outcomes'} across {len(exported)} exported {'attempt' if len(exported) == 1 else 'attempts'} | "
         f"Operator campaign; {gt_known} configured Ground Truth outcome(s) known; {excluded_attempts} attempt(s) lacked exportable structure and {unstarted} planned attempt(s) were not started. |")
     lines = explorer_text.splitlines(keepends=True)
     table_start = next(index for index, line in enumerate(lines) if line.rstrip("\r\n") == table_header)
