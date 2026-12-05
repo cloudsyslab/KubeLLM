@@ -89,7 +89,7 @@ function Brand() {
 }
 
 function Lane() {
-  const topology = useQuery({ queryKey: ["topology"], queryFn: api.topology, enabled: api.isLive, refetchInterval: 5_000, staleTime: 0, retry: 0 });
+  const topology = useQuery({ queryKey: ["topology"], queryFn: api.topology, enabled: api.isLive, refetchInterval: 15_000, staleTime: 0, retry: 0 });
   const selected = topology.data?.selected_profile;
   const stale = topology.isError || topology.data?.stale || topology.data?.status === "stale";
   const label = api.isLive ? selected ? `${selected.name}${stale ? " · stale" : ""}` : topology.isLoading ? "Loading selected lane…" : "Unavailable" : "minh-lane";
