@@ -99,6 +99,25 @@ def test_explorer_refresh_bypasses_the_result_cache(monkeypatch, tmp_path):
     assert refresh_requests == [False, True]
 
 
+def test_campaign_is_not_started_without_fresh_ready_preflight(monkeypatch, tmp_path):
+    _isolated_paths(monkeypatch, tmp_path)
+    password = "an operator password with enough length"
+    auth.create_auth(password)
+    monkeypatch.setattr(app, "_readiness_fresh", lambda: False)
+    started = []
+    monkeypatch.setattr(app, "_new_worker", lambda *args: started.append(args))
+    with TestClient(app.app) as client:
+        origin = {"origin": "http://testserver"}
+        assert client.post("/api/login", json={"password": password}, headers=origin).status_code == 200
+        response = client.post("/api/campaign", headers=origin, json={
+            "cases": ["wrong_port"], "techniques": ["allStepsAtOnce"],
+            "debug_models": ["gpt-6-luna"], "repetitions": 1,
+        })
+    assert response.status_code == 409
+    assert "preflight" in response.json()["detail"]
+    assert not started
+
+
 def test_job_event_stream_replays_after_last_event_id(monkeypatch, tmp_path):
     _isolated_paths(monkeypatch, tmp_path)
     password = "another operator password"
