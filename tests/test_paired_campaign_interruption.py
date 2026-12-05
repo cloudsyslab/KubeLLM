@@ -166,5 +166,7 @@ def test_missing_role_cost_marks_recording_incomplete(tmp_path):
         storage_free_before_bytes=1, storage_free_after_bytes=1, shared_knowledge_cost_for_pair=None,
     )
     assert result["cost_recording_complete"] is False
+    assert result["api_cost"] == 0.0
+    assert result["debug_cost"] == 0.4
     assert result["verification_cost"] is None
     assert result["effective_cost_with_shared_knowledge_call"] is None

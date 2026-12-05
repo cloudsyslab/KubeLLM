@@ -845,7 +845,7 @@ def _summary_attempt_result(
 
     def recorded_cost(agent_metrics: dict) -> float | None:
         value = agent_metrics.get("cost")
-        return float(value) if cost_recording_complete and value is not None else None
+        return float(value) if value is not None else None
 
     api_cost = recorded_cost(api_metrics)
     source_knowledge_cost = api_cost if mode == "capture" else None
@@ -854,7 +854,7 @@ def _summary_attempt_result(
     verification_cost = recorded_cost(verification_metrics)
     effective_cost = (
         shared_cost + debug_cost + verification_cost
-        if shared_cost is not None and debug_cost is not None and verification_cost is not None
+        if cost_recording_complete and shared_cost is not None and debug_cost is not None and verification_cost is not None
         else None
     )
     result = {
@@ -1671,7 +1671,7 @@ def _write_report(root: Path, config: dict, attempts: list[dict], models: list[s
             float(row.get("effective_cost_with_shared_knowledge_call") or 0.0)
             for row in attempts if row.get("effective_cost_with_shared_knowledge_call") is not None
         ),
-        "modeled_selected_pipeline_cost_complete": cost_incomplete_attempts == 0,
+        "modeled_selected_pipeline_cost_complete": all(row.get("effective_cost_with_shared_knowledge_call") is not None for row in attempts),
         "ground_truth_integrity_mismatches": sum(
             row.get("ground_truth_integrity_match") is False for row in attempts
         ),
