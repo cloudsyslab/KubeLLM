@@ -201,17 +201,29 @@ def _save_progress(tail: ProgressLogTail, job_id: str, attempt: int, started: fl
 def _wait_for_runner(process, progress_path: Path, job_id: str, attempt: int, started: float) -> int:
     """Tail bounded, allowlisted progress records without exposing raw logs."""
     tail = ProgressLogTail(progress_path)
+    def drain_finished() -> None:
+        # Snapshot the final size so a large backlog is fully read in bounded
+        # chunks without waiting on unrelated later writers indefinitely.
+        try:
+            final_size = progress_path.stat().st_size
+        except OSError:
+            return
+        while tail.offset < final_size:
+            before = tail.offset
+            _save_progress(tail, job_id, attempt, started)
+            if tail.offset <= before:
+                break
     poll = getattr(process, "poll", None)
     if not callable(poll):
         # Small test doubles and compatible process wrappers may expose only wait().
         result = process.wait()
-        _save_progress(tail, job_id, attempt, started)
+        drain_finished()
         return result
     while True:
         _save_progress(tail, job_id, attempt, started)
         result = poll()
         if result is not None:
-            _save_progress(tail, job_id, attempt, started)
+            drain_finished()
             return result
         time.sleep(0.25)
 

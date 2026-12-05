@@ -191,6 +191,24 @@ def test_worker_persists_progress_events_once(monkeypatch, tmp_path):
     assert [event["level"] for event in records] == ["info", "command"]
 
 
+def test_worker_drains_large_final_progress_backlog(monkeypatch, tmp_path):
+    _isolated_jobs(monkeypatch, tmp_path)
+    job = jobs.create_job("campaign", {"cases": ["wrong_port"]}, total=1)
+    progress = tmp_path / "progress.log"
+    records = [{"event": "phase_start", "phase": "debug", "padding": "x" * 200_000} for _ in range(20)]
+    records.append({"event": "test_end", "status": "PASS", "teardown_status": "passed"})
+    progress.write_text("".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
+
+    class Exited:
+        def poll(self):
+            return 0
+
+    assert worker._wait_for_runner(Exited(), progress, job["id"], 0, worker.time.monotonic()) == 0
+    events = jobs.events_after(job["id"])
+    assert len(events) == 21
+    assert events[-1]["text"] == "Teardown completed."
+
+
 def test_campaign_persists_runner_case_progress(monkeypatch, tmp_path):
     _isolated_jobs(monkeypatch, tmp_path)
     monkeypatch.setattr(worker, "JOBS_DIR", config.JOBS_DIR)
