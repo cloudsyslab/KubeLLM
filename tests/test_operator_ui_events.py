@@ -136,6 +136,9 @@ def test_ground_truth_and_teardown_keep_distinct_status_signals():
     assert completed and completed["phase"] == "teardown" and completed["level"] == "info"
     assert "Teardown completed" in completed["text"]
     assert "Ground Truth" not in completed["text"]
+    skipped = project_progress({"event": "test_end", "status": "ERROR", "teardown_status": "not_run"}, attempt=0, elapsed_s=46)
+    assert skipped and skipped["phase"] == "teardown"
+    assert skipped["text"] == "Teardown did not run because the fixture did not start."
 
 
 def test_progress_tail_waits_for_complete_lines_and_does_not_repeat(tmp_path):

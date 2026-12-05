@@ -97,7 +97,7 @@ def _phase(raw: dict[str, Any]) -> str:
         return "truth"
     if str(event).startswith("preflight") or str(event).startswith("setup"):
         return "setup"
-    if event in {"test_end", "run_end"} and raw.get("teardown_status") not in {None, "not_run"}:
+    if event == "test_end" and raw.get("teardown_status") in {"passed", "failed", "not_run"}:
         return "teardown"
     return "setup"
 

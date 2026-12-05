@@ -20,6 +20,7 @@ test("campaign completion does not hide a failed or missing teardown", () => {
   const campaign = { text: "Campaign finished. Review per-case Ground Truth, Verification, and integrity separately." };
   assert.equal(teardownSummary([{ text: "Teardown failed; inspect the runner report." }, campaign]), "Teardown failed; inspect the runner report.");
   assert.equal(teardownSummary([{ text: "Teardown completed." }, campaign]), "Teardown completed.");
+  assert.equal(teardownSummary([{ text: "Teardown did not run because the fixture did not start." }, campaign]), "Teardown did not run because the fixture did not start.");
   assert.equal(teardownSummary([campaign]), "No teardown outcome recorded.");
 });
 test("grid separates runner errors and configured Ground Truth from verifier results", () => {
