@@ -233,7 +233,7 @@ class RuntimeConfigTests(unittest.TestCase):
         with patch.dict(os.environ, {"OPENAI_API_KEY": "test-key"}, clear=False), patch(
             "runtime_config.importlib.import_module", side_effect=fake_import
         ):
-            for model_name in ("gpt-6-luna", "gpt-6.2-sol", "gpt-6.2-astra"):
+            for model_name in ("gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra"):
                 runtime_config.build_chat_model(model_name)
                 self.assertEqual(captured["id"], model_name)
 
@@ -1259,6 +1259,34 @@ class GroundTruthTests(unittest.TestCase):
             self.assertEqual(len(data["ground_truth_schema_sha256"]), 64)
 
 
+class DebugAgentTimeoutPropagationTests(unittest.TestCase):
+    def test_debug_agent_timeout_reaches_timeout_wrapper(self):
+        from debug_assistant_latest.debug_agents import AgentDebug
+
+        class TimeoutAgent:
+            def run(self, *args, **kwargs):
+                raise timeout_helpers.TimeoutError("Timed Out")
+
+        debug = AgentDebug.__new__(AgentDebug)
+        debug.agentAPIResponse = "frozen repair plan"
+        debug.config = {
+            "test-directory": "/tmp/",
+            "yaml-file-name": "case.yaml",
+            "test-name": "case",
+        }
+        debug.runtime_context = {}
+        debug.agentProperties = {"model": "gemma4:e4b-it-q4_K_M"}
+        debug.agent = TimeoutAgent()
+        debug._last_timeout = False
+        with patch("debug_assistant_latest.debug_agents.write_prompt_trace"), patch(
+            "debug_assistant_latest.debug_agents.get_case_specific_guidance", return_value=""
+        ), patch.object(debug, "_warm_debug_model_at_entry"):
+            result = debug.askQuestion()
+
+        self.assertFalse(result)
+        self.assertTrue(debug._last_timeout)
+
+
 class MainMetricsLineageTests(unittest.TestCase):
     def test_debug_timeout_metrics_include_run_lineage(self):
         from debug_assistant_latest import main as main_mod
@@ -1632,7 +1660,9 @@ class TeardownTests(unittest.TestCase):
             baseline_root = Path(tmpdir) / "baselines"
             baseline_dir = baseline_root / "wrong_port"
             baseline_dir.mkdir(parents=True)
-            (baseline_dir / "wrong_port.yaml").write_text("restored\n")
+            (baseline_dir / "wrong_port.yaml").write_text(
+                "apiVersion: v1\nkind: Pod\nmetadata:\n  name: baseline-resource\n"
+            )
 
             recorded_calls = []
 
@@ -1655,8 +1685,13 @@ class TeardownTests(unittest.TestCase):
             ):
                 teardown.teardown_environment("wrong_port")
 
-            self.assertEqual((case_dir / "wrong_port.yaml").read_text(), "restored\n")
-            self.assertTrue(any("kubectl" in call[0][0][0] for call in recorded_calls if call[0]))
+            self.assertEqual(
+                (case_dir / "wrong_port.yaml").read_text(),
+                "apiVersion: v1\nkind: Pod\nmetadata:\n  name: baseline-resource\n",
+            )
+            delete_calls = [call[0][0] for call in recorded_calls if call[0] and call[0][0][:3] == ["kubectl", "delete", "-f"]]
+            self.assertEqual(len(delete_calls), 1)
+            self.assertEqual(delete_calls[0][3], str(baseline_dir / "wrong_port.yaml"))
 
     def test_teardown_restores_fixture_even_when_manifest_delete_times_out(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1767,6 +1802,49 @@ class TeardownTests(unittest.TestCase):
                 with self.assertRaisesRegex(teardown.TeardownFailure, "timed out"):
                     teardown.teardown_environment("wrong_port")
 
+    def test_teardown_retries_nonzero_manifest_delete_and_requires_clean_postconditions(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            case_dir = root / "wrong_port"
+            case_dir.mkdir()
+            (case_dir / "wrong_port.yaml").write_text("agent-edited\n")
+            baseline_root = root / "baselines"
+            baseline_dir = baseline_root / "wrong_port"
+            baseline_dir.mkdir(parents=True)
+            (baseline_dir / "wrong_port.yaml").write_text("committed-baseline\n")
+            commands = []
+            delete_attempts = 0
+
+            def fake_run(command, **kwargs):
+                nonlocal delete_attempts
+                commands.append(command)
+                if command[:3] == ["kubectl", "delete", "-f"]:
+                    delete_attempts += 1
+                    if delete_attempts == 1:
+                        return subprocess.CompletedProcess(command, 1, stdout="", stderr="temporary API error")
+                    return subprocess.CompletedProcess(command, 0, stdout="pod/wrong-port-app deleted\n", stderr="")
+                return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+            with patch.object(teardown, "TROUBLESHOOTING_DIR", root), patch.object(
+                teardown, "FIXTURE_BASELINES_DIR", baseline_root
+            ), patch.object(teardown, "is_lane_active", return_value=True), patch.object(
+                teardown, "active_lane_config", return_value={"minikube_profile": "minh-lane"}
+            ), patch.object(teardown, "assert_lane_target"), patch.object(
+                teardown, "TEARDOWN_RECOVERY_WINDOW_S", 1
+            ), patch("debug_assistant_latest.teardown.time.sleep"), patch(
+                "debug_assistant_latest.teardown.subprocess.run", side_effect=fake_run
+            ), patch.dict(
+                teardown.TEARDOWN_CONFIG,
+                {"wrong_port": {"docker_images": [], "k8s_manifests": ["{name}.yaml"]}},
+                clear=False,
+            ):
+                recoveries = teardown.teardown_environment("wrong_port")
+
+            self.assertEqual(delete_attempts, 2)
+            self.assertEqual(recoveries, ["case_manifest_delete_nonzero_retry_confirmed"])
+            self.assertEqual((case_dir / "wrong_port.yaml").read_text(), "committed-baseline\n")
+            self.assertTrue(any(command[:3] == ["kubectl", "get", "-f"] for command in commands))
+
     def test_teardown_treats_absent_minikube_image_as_idempotent(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             commands = []
@@ -1822,7 +1900,7 @@ class TeardownTests(unittest.TestCase):
                 {"wrong_interface": {"docker_images": ["kube-wrong-interface-app"], "k8s_manifests": []}},
                 clear=False,
             ):
-                with self.assertRaisesRegex(teardown.TeardownFailure, "status 1"):
+                with self.assertRaisesRegex(teardown.TeardownFailure, "remove failed"):
                     teardown.teardown_environment("wrong_interface")
 
             self.assertIn(

@@ -137,7 +137,7 @@ def openai_model_requires_responses_api(model_name: str) -> bool:
     normalized = _normalize_model_name(model_name)
     if normalized is None:
         return False
-    return normalized.lower().startswith(("gpt-6-luna", "gpt-6.2-sol", "gpt-6.2-astra"))
+    return normalized.lower().startswith(("gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra"))
 
 
 def infer_chat_provider(model_name: str) -> str:

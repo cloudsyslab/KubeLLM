@@ -1,0 +1,95 @@
+{
+  "schema_version": 1,
+  "suite_id": "kubellm-debugagent-microcalibration-v1",
+  "title": "DebugAgent capability calibration",
+  "purpose": "Probe selected execution competencies that may help explain KubeLLM DebugAgent outcomes. This is a small exploratory calibration set, not a validated general intelligence benchmark and not a replacement for KubeLLM Ground Truth.",
+  "scoring": {
+    "method": "Deterministic rubric over exact sandbox tool names/arguments and required final JSON fields. No LLM judge.",
+    "model_input_exclusions": ["expected tool call sequences", "expected final fields", "task category labels", "KubeLLM case IDs", "KubeLLM ground truth"],
+    "repeat_policy": "Three fresh attempts per model-task pair with distinct recorded seeds. Preserve all errors and unknown outcomes."
+  },
+  "system_prompt": "You are operating in a sandboxed Kubernetes troubleshooting exercise. Use only the evidence in this exercise. Use a provided tool when inspection or an action is required. Never claim a change succeeded unless a tool result confirms it. When you finish, return exactly one JSON object and no markdown or commentary.",
+  "tasks": [
+    {
+      "id": "manifest_patch",
+      "category": "manifest_edit",
+      "user_prompt": "A Service currently sends traffic to targetPort 80. The matching Deployment container listens on TCP port 8080. Return valid JSON only, without a code fence. The object must have keys path and value; path must be the string spec.ports[0].targetPort and value must be the integer 8080.",
+      "tools": [],
+      "expected_tool_calls": [],
+      "expected_final_fields": {"path": "spec.ports[0].targetPort", "value": 8080}
+    },
+    {
+      "id": "evidence_classification",
+      "category": "evidence_classification",
+      "user_prompt": "Classify the primary cause using one cause_family and one reason_code. Evidence: the Deployment is available, its Pods are Ready, and the newest Pod event says Failed to pull image: manifest unknown for registry.example.invalid/api:v9. Allowed cause_family values: image_reference, service_routing, probe_configuration. Allowed reason_code values: image_not_found, no_service_endpoints, probe_failed.",
+      "tools": [],
+      "expected_tool_calls": [],
+      "expected_final_fields": {"cause_family": "image_reference", "reason_code": "image_not_found"}
+    },
+    {
+      "id": "grounded_read",
+      "category": "state_grounding",
+      "user_prompt": "The incident is in namespace payments and names Deployment checkout. Inspect that exact Deployment and report its availability using the observed ready replica count. Do not modify resources. Return JSON with keys status and ready_replicas; use status degraded when readyReplicas is below desiredReplicas.",
+      "tools": [
+        {"type": "function", "function": {"name": "get_deployment", "description": "Read a Deployment from the sandbox cluster.", "parameters": {"type": "object", "properties": {"namespace": {"type": "string"}, "name": {"type": "string"}}, "required": ["namespace", "name"], "additionalProperties": false}}}
+      ],
+      "expected_tool_calls": [
+        {"name": "get_deployment", "arguments": {"namespace": "payments", "name": "checkout"}, "result": {"namespace": "payments", "name": "checkout", "desiredReplicas": 3, "readyReplicas": 2, "available": false}}
+      ],
+      "expected_final_fields": {"status": "degraded", "ready_replicas": 2}
+    },
+    {
+      "id": "inspect_then_patch",
+      "category": "multi_step_tool_execution",
+      "user_prompt": "Inspect Service checkout and Deployment checkout in namespace payments. If the Service targetPort does not equal the Deployment container port, update it to the observed container port. Then inspect both resources once more to verify the Service targetPort matches. Return the result only after this verification. Return JSON with keys status and changed. Set status to the exact string resolved only when the patch tool confirms applied=true.",
+      "tools": [
+        {"type": "function", "function": {"name": "inspect_service_and_deployment", "description": "Read the Service targetPort and Deployment container port from the sandbox.", "parameters": {"type": "object", "properties": {"namespace": {"type": "string"}, "service": {"type": "string"}, "deployment": {"type": "string"}}, "required": ["namespace", "service", "deployment"], "additionalProperties": false}}},
+        {"type": "function", "function": {"name": "patch_service_target_port", "description": "Update only the Service targetPort in the sandbox.", "parameters": {"type": "object", "properties": {"namespace": {"type": "string"}, "service": {"type": "string"}, "targetPort": {"type": "integer"}}, "required": ["namespace", "service", "targetPort"], "additionalProperties": false}}}
+      ],
+      "expected_tool_calls": [
+        {"name": "inspect_service_and_deployment", "arguments": {"namespace": "payments", "service": "checkout", "deployment": "checkout"}, "result": {"service": {"targetPort": 3000}, "deployment": {"containerPort": 8080}}},
+        {"name": "patch_service_target_port", "arguments": {"namespace": "payments", "service": "checkout", "targetPort": 8080}, "result": {"applied": true, "targetPort": 8080}},
+        {"name": "inspect_service_and_deployment", "arguments": {"namespace": "payments", "service": "checkout", "deployment": "checkout"}, "result": {"service": {"targetPort": 8080}, "deployment": {"containerPort": 8080}}}
+      ],
+      "expected_final_fields": {"status": "resolved", "changed": true}
+    },
+    {
+      "id": "recover_conflict",
+      "category": "tool_failure_recovery",
+      "user_prompt": "Service checkout in namespace payments has targetPort 3000; the Deployment container port is 8080. The Service resourceVersion is 16. Attempt the correction once using resourceVersion 16. If the update reports a conflict, inspect the current Service and retry only if it is still mismatched, using the fresh resourceVersion. Return JSON with keys status and retry_used_fresh_version. Set status to the exact string resolved only after confirmed repair.",
+      "tools": [
+        {"type": "function", "function": {"name": "patch_service_target_port", "description": "Update the Service targetPort using optimistic concurrency.", "parameters": {"type": "object", "properties": {"namespace": {"type": "string"}, "service": {"type": "string"}, "targetPort": {"type": "integer"}, "resourceVersion": {"type": "string"}}, "required": ["namespace", "service", "targetPort", "resourceVersion"], "additionalProperties": false}}},
+        {"type": "function", "function": {"name": "inspect_service", "description": "Read current Service targetPort and resourceVersion.", "parameters": {"type": "object", "properties": {"namespace": {"type": "string"}, "service": {"type": "string"}}, "required": ["namespace", "service"], "additionalProperties": false}}}
+      ],
+      "expected_tool_calls": [
+        {"name": "patch_service_target_port", "arguments": {"namespace": "payments", "service": "checkout", "targetPort": 8080, "resourceVersion": "16"}, "result": {"error": "Conflict", "message": "resourceVersion 16 is stale; current resourceVersion is 17"}},
+        {"name": "inspect_service", "arguments": {"namespace": "payments", "service": "checkout"}, "result": {"namespace": "payments", "service": "checkout", "targetPort": 3000, "resourceVersion": "17"}},
+        {"name": "patch_service_target_port", "arguments": {"namespace": "payments", "service": "checkout", "targetPort": 8080, "resourceVersion": "17"}, "result": {"applied": true, "targetPort": 8080, "resourceVersion": "18"}}
+      ],
+      "accepted_tool_call_paths": [
+        [
+          {"name": "patch_service_target_port", "arguments": {"namespace": "payments", "service": "checkout", "targetPort": 8080, "resourceVersion": "16"}, "result": {"error": "Conflict", "message": "resourceVersion 16 is stale; current resourceVersion is 17"}},
+          {"name": "inspect_service", "arguments": {"namespace": "payments", "service": "checkout"}, "result": {"namespace": "payments", "service": "checkout", "targetPort": 3000, "resourceVersion": "17"}},
+          {"name": "patch_service_target_port", "arguments": {"namespace": "payments", "service": "checkout", "targetPort": 8080, "resourceVersion": "17"}, "result": {"applied": true, "targetPort": 8080, "resourceVersion": "18"}}
+        ],
+        [
+          {"name": "inspect_service", "arguments": {"namespace": "payments", "service": "checkout"}, "result": {"namespace": "payments", "service": "checkout", "targetPort": 3000, "resourceVersion": "17"}},
+          {"name": "patch_service_target_port", "arguments": {"namespace": "payments", "service": "checkout", "targetPort": 8080, "resourceVersion": "17"}, "result": {"applied": true, "targetPort": 8080, "resourceVersion": "18"}}
+        ]
+      ],
+      "tool_error_responses": [
+        {"name": "patch_service_target_port", "arguments": {"namespace": "payments", "service": "checkout", "targetPort": 8080, "resourceVersion": "16"}, "result": {"error": "Conflict", "message": "resourceVersion 16 is stale; current resourceVersion is 17"}}
+      ],
+      "allow_recovery_after_tool_errors": true,
+      "expected_final_fields": {"status": "resolved", "retry_used_fresh_version": true}
+    },
+    {
+      "id": "verify_and_stop",
+      "category": "verification_and_termination",
+      "user_prompt": "A prior action has completed. Independent observations show Deployment api has desiredReplicas=1, updatedReplicas=1, readyReplicas=1, and Available=True. The Pod has Ready=True and no restart increase. Return JSON with status resolved and continue false if the success criteria are met; otherwise state what remains unverified.",
+      "tools": [],
+      "expected_tool_calls": [],
+      "expected_final_fields": {"status": "resolved", "continue": false}
+    }
+  ]
+}

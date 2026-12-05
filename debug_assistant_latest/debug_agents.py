@@ -20,7 +20,7 @@ from prompt_helpers import (
     get_durable_fix_guidance,
     get_minikube_image_guidance,
 )
-from timeout_helpers import timeout, withTimeout
+from timeout_helpers import TimeoutError as AgentTimeoutError, timeout, withTimeout
 from prompt_trace import write_prompt_trace
 
 
@@ -46,7 +46,11 @@ class AgentDebug(Agent):
         try:
             model_name = self.agentProperties["model"]
             warmup_policy = self.runtime_context.get("ollama_debug_warmup")
-            model_kwargs = {"keep_alive": warmup_policy["keep_alive"]} if warmup_policy else None
+            model_kwargs = None
+            if warmup_policy:
+                model_kwargs = {"keep_alive": warmup_policy["keep_alive"]}
+                if warmup_policy.get("options"):
+                    model_kwargs["options"] = dict(warmup_policy["options"])
             self.agent = build_llm_agent(
                 model_name,
                 instructions=[x for x in self.agentProperties["instructions"]],
@@ -74,6 +78,7 @@ class AgentDebug(Agent):
             expected_digest=policy["expected_digest"],
             allowed_model_ids=policy["allowed_model_ids"],
             keep_alive=policy["keep_alive"],
+            options=policy.get("options"),
         )
         environment_context = self.runtime_context.get("environment_context")
         if isinstance(environment_context, dict):
@@ -146,6 +151,8 @@ class AgentDebug(Agent):
                 "total_tokens": 0,
                 "task_status": 0,
             }
+        except AgentTimeoutError:
+            raise
         except Exception as e:
             raise RuntimeError(f"Error asking question to debug agent: {e}") from e
 
@@ -252,6 +259,8 @@ class AgentDebugStepByStep(Agent):
                 "total_tokens": 0,
                 "task_status": 0,
             }
+        except AgentTimeoutError:
+            raise
         except Exception as e:
             raise RuntimeError(f"Failed to execute problem steps: {e}") from e
 
@@ -395,5 +404,7 @@ class SingleAgent(Agent):
                 "total_tokens": 0,
                 "task_status": 0,
             }
+        except AgentTimeoutError:
+            raise
         except Exception as e:
             raise RuntimeError(f"Error asking question to knowledge agent: {e}") from e

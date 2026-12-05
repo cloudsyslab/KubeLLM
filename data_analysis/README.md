@@ -19,6 +19,16 @@ configurations and their export-integrity status. The analysis intentionally
 includes incomplete observations and reports missing evidence; it does not
 filter them to improve a score.
 
+## Consumer-tier model-router screen (v1)
+
+The follow-up screen replays the existing five KnowledgeAgent plans for each of
+27 scenarios across two local consumer-tier models and two hosted OpenAI
+baselines. It runs the full DebugAgent tool loop and independent verification
+on the selected lab lane, while holding KnowledgeAgent plans fixed. The design,
+memory budgets, normalization checks, and interpretation limits are in
+[MODEL_ROUTER_CONSUMER_V1.md](MODEL_ROUTER_CONSUMER_V1.md). The 135 plan-quality
+labels are reviewed before execution and are not passed into any agent or router.
+
 ## Current model-router study
 
 The current v0 research direction is documented in [MODEL_ROUTER_V0.md](MODEL_ROUTER_V0.md).
@@ -77,3 +87,7 @@ python3 .agents/skills/kubellm-benchmarks/scripts/summarize_run.py <RUN_OR_EXPOR
 Repair success means `ground_truth_passed == true`. Verification accuracy means `verified == ground_truth_passed`, rather than merely the verifier returning a positive outcome. Overall success and verifier-accuracy CIs are percentile 95% test-case-clustered bootstraps (10,000 resamples); each resampled test case carries all of its repetitions and configurations. Per-test-case CIs are two-sided 95% Wilson binomial intervals, appropriate for the five repetitions in this dataset. Between-configuration comparisons use bootstrap differences over shared test-case clusters, so repeated cases are not treated as independent. No comparison is reported when the data contain only one model combination.
 
 The bootstrap concerns the represented benchmark cases; it does not convert this fixed benchmark into a random sample of production incidents. The pilot keeps source logged costs and emits a hybrid current-rate estimate for the fixed API and verifier stages; see [PREDICTION_PILOT.md](PREDICTION_PILOT.md) for price dates, cost limits, and GPU-reference handling.
+
+## DebugAgent registry and calibration wave
+
+The expanded open-weight registry, dated public benchmark priors, prior screen outcomes, and synthetic competency calibration are documented in [MODEL_CALIBRATION.md](MODEL_CALIBRATION.md). The rubric runner is `run_model_calibration.py`; raw responses and tool traces stay under ignored `.local/model_calibration/`. Calibration categories remain separate from KubeLLM Ground Truth and are not sent to the agent or a router.
