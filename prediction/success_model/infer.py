@@ -1,4 +1,4 @@
-"""Low-latency inference interface for Model 1 (calibrated success probability + fallback)."""
+"""Low-latency inference interface for Model 1 (calibrated success probability)."""
 
 from __future__ import annotations
 
@@ -11,7 +11,6 @@ import joblib
 import numpy as np
 import pandas as pd
 
-from .calibration import fallback_eventual_success
 from .features import DEFAULT_EMBEDDING_CACHE, OPEN_SOURCE_LLMS, ROOT, load_dataset
 
 
@@ -19,8 +18,9 @@ class SuccessPredictor:
     """Loads a serialized Model 1 bundle for fast pre-run success probability inference."""
 
     def __init__(self, bundle: dict, metadata: dict) -> None:
+        if metadata.get("crash_policy", "exclude") != "exclude":
+            raise ValueError("Artifact used inferred Ground Truth labels; retrain with known outcomes only")
         self.model1 = bundle["model"]
-        self.fallback = bundle["fallback"]
         self.embedding_columns: list[str] = list(bundle["embedding_columns"])
         self.metadata = metadata
 
@@ -32,14 +32,10 @@ class SuccessPredictor:
 
     def predict(self, features_df: pd.DataFrame) -> pd.DataFrame:
         p_init = self.model1.predict_proba(features_df)
-        q_fb = self.fallback.predict_q(features_df["debug_model"])
-        p_eventual = fallback_eventual_success(p_init, q_fb)
         return pd.DataFrame(
             {
                 "debug_model": features_df["debug_model"].to_numpy(),
                 "p_success": p_init,
-                "q_fallback_given_fail": q_fb,
-                "p_eventual_success": p_eventual,
             },
             index=features_df.index,
         )

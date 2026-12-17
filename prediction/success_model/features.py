@@ -17,6 +17,7 @@ import json
 import re
 import sys
 import urllib.request
+import warnings
 from pathlib import Path
 
 import joblib
@@ -36,6 +37,42 @@ from prediction.feature_extraction import (  # noqa: E402
     extract_features,
     extract_logged_knowledge_response,
 )
+
+
+def _parse_validated_runs(data_dir: Path) -> pd.DataFrame:
+    """Surface parser findings and reject conflicting Ground Truth records.
+
+    Parser findings contain absolute paths and free-form details. Summarize
+    their severity and code only, so diagnostic output does not expose those
+    paths or include raw artifact contents.
+    """
+    records, findings = parse_benchmark_runs(data_dir.resolve())
+    if findings.empty:
+        return records
+    conflicts = {"ground_truth_outcome_mismatch", "ground_truth_log_outcome_mismatch"}
+    conflict_rows = findings[findings["code"].isin(conflicts)]
+    if not conflict_rows.empty:
+        counts = conflict_rows["code"].value_counts().sort_index()
+        summary = ", ".join(f"{code}={count}" for code, count in counts.items())
+        raise ValueError(
+            "Conflicting Ground Truth outcomes in benchmark records "
+            f"({summary}). Inspect the benchmark parser's validation report "
+            "before training, evaluation, or embedding cache generation."
+        )
+    counts = findings.groupby(["severity", "code"], dropna=False).size()
+    summary = ", ".join(
+        f"{severity}/{code}={count}"
+        for (severity, code), count in counts.items()
+        if re.fullmatch(r"[a-z_]+", str(severity)) and re.fullmatch(r"[a-z_]+", str(code))
+    )
+    warnings.warn(
+        "Benchmark parser reported validation findings "
+        f"({summary or 'details unavailable'}). Inspect its validation report "
+        "before interpreting results.",
+        UserWarning,
+        stacklevel=2,
+    )
+    return records
 
 OPEN_SOURCE_LLMS = (
     "glm-4.7-flash:latest",
@@ -65,7 +102,7 @@ RESPONSE_FEATURES = [
     "contains_docker_build",
 ]
 
-CRASH_POLICIES = ("exclude", "fail_except_server_error")
+CRASH_POLICIES = ("exclude",)
 FEATURE_SETS = ("llm_only", "response", "steps_pca", "combined")
 
 DEFAULT_EMBEDDING_MODEL = "mxbai-embed-large"
@@ -219,7 +256,7 @@ def build_embedding_cache(
     embed_prefix: str = "",
 ) -> Path:
     """Populate or refresh the SHA-256 keyed step-embedding cache for all runs in ``data_dir``."""
-    records, _ = parse_benchmark_runs(data_dir.resolve())
+    records = _parse_validated_runs(data_dir)
     steps = pd.Series(
         [extract_recommended_steps(Path(src) / "stdout.log") for src in records["source_directory"]],
         index=records.index,
@@ -236,28 +273,22 @@ def build_embedding_cache(
 
 
 def apply_crash_policy(frame: pd.DataFrame, crash_policy: str) -> pd.DataFrame:
-    """Attach ``label_success``, ``is_server_error``, and ``is_model_failure_crash``.
+    """Attach ``label_success``, ``error_text_mentions_server_500``, and ``error_text_mentions_timeout_or_tool_parse``.
 
-    - ``exclude``: only runs with a Ground Truth outcome are labeled; crashed runs stay NaN.
-    - ``fail_except_server_error``: timeouts and malformed tool calls (which Ollama wraps as
-      HTTP 500 with ``error parsing tool call``) count as failures (0.0); infrastructure
-      HTTP 500 errors without a tool-parse error remain NaN (excluded).
+    Only known Ground Truth outcomes are labeled. Error text is a diagnostic
+    signal, not evidence of task success or failure.
     """
     if crash_policy not in CRASH_POLICIES:
         raise ValueError(f"Unknown crash_policy={crash_policy!r}; expected one of {CRASH_POLICIES}")
     out = frame.copy()
     labels = out["ground_truth_passed"].map({True: 1.0, False: 0.0})
     errors = out["error_message"].fillna("")
-    server_error = (
-        errors.str.contains("status code: 500", regex=False)
-        & ~errors.str.contains("error parsing tool call", regex=False)
+    server_error = errors.str.contains("status code: 500", regex=False)
+    out["error_text_mentions_server_500"] = labels.isna() & server_error
+    out["error_text_mentions_timeout_or_tool_parse"] = labels.isna() & errors.str.contains(
+        "error parsing tool call|timed out|timeout", case=False, regex=True
     )
-    out["is_server_error"] = labels.isna() & server_error
-    out["is_model_failure_crash"] = labels.isna() & ~server_error
-    if crash_policy == "exclude":
-        out["label_success"] = labels
-    else:
-        out["label_success"] = labels.where(labels.notna(), np.where(server_error, np.nan, 0.0))
+    out["label_success"] = labels
     return out
 
 
@@ -278,7 +309,7 @@ def load_dataset(
     - Pre-run inputs: the 15 ``RESPONSE_FEATURES``, ``steps_text``, and (when ``include_embeddings=True``)
       the ``step_emb_*`` columns from ``mxbai-embed-large``.
     """
-    records, _ = parse_benchmark_runs(data_dir.resolve())
+    records = _parse_validated_runs(data_dir)
     keep_cols = [
         "configuration",
         "iteration",

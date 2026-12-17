@@ -196,10 +196,17 @@ def build_training_row(
     verification_status: Optional[bool] = None,
     config: Optional[Dict] = None,
     debug_metrics: Optional[Dict] = None,
-) -> Dict[str, float]:
-    """Build a training row for supervised models from response and status."""
+    *,
+    ground_truth_passed: Optional[bool] = None,
+) -> Dict[str, Any]:
+    """Build a row with separate Ground Truth and Verification outcomes.
+
+    Unknown Ground Truth stays blank. Debug metrics are post-run observations
+    and must not be used as predictors for pre-run selection.
+    """
     features = extract_features(response, config=config, debug_metrics=debug_metrics)
-    features["label_success"] = 1.0 if verification_status else 0.0
+    features["label_success"] = _optional_bool_feature(ground_truth_passed)
+    features["verification_status"] = _optional_bool_feature(verification_status)
     return features
 
 
@@ -385,7 +392,7 @@ def sample_usage():
     kubectl apply -f /path/to/environment_variable.yaml
     ```
     """
-    row = build_training_row(response, verification_status=True)
+    row = build_training_row(response, verification_status=True, ground_truth_passed=True)
     print(row)
 
 

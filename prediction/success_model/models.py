@@ -55,42 +55,14 @@ class EnsembleSuccessModel:
 
 
 class FallbackRateEstimator:
-    """Estimates P(fallback succeeds | initial model failed) strictly on training tasks.
-
-    Pairs each failed run of an initial LLM with the fallback LLM's empirical pass rate
-    on the same training task, shrunk toward the overall conditional fallback rate.
-    """
+    """Fallback inference requires recorded sequential attempts and is unavailable."""
 
     def __init__(self, fallback_llm: str = FALLBACK_LLM, prior_strength: float = 5.0) -> None:
         self.fallback_llm = fallback_llm
         self.prior_strength = prior_strength
-        self.global_q_: float = 0.5
-        self.per_llm_q_: dict[str, float] = {}
 
     def fit(self, full_train_df: pd.DataFrame) -> "FallbackRateEstimator":
-        labeled = full_train_df[full_train_df["label_success"].notna()]
-        fb = labeled[labeled["debug_model"] == self.fallback_llm]
-        if fb.empty:
-            self.global_q_ = float(labeled["label_success"].mean()) if len(labeled) else 0.5
-            self.per_llm_q_ = {}
-            return self
-        fb_by_task = fb.groupby("test_name")["label_success"].mean()
-        failed_init = labeled[
-            (labeled["debug_model"] != self.fallback_llm) & (labeled["label_success"] == 0.0)
-        ].copy()
-        failed_init["fb_rate"] = failed_init["test_name"].map(fb_by_task)
-        failed_init = failed_init.dropna(subset=["fb_rate"])
-        if failed_init.empty:
-            self.global_q_ = float(fb["label_success"].mean())
-            self.per_llm_q_ = {}
-            return self
-        self.global_q_ = float(failed_init["fb_rate"].mean())
-        self.per_llm_q_ = {}
-        for llm, grp in failed_init.groupby("debug_model"):
-            n = len(grp)
-            s = float(grp["fb_rate"].sum())
-            self.per_llm_q_[str(llm)] = (s + self.prior_strength * self.global_q_) / (n + self.prior_strength)
-        return self
+        raise ValueError("Sequential fallback outcomes are not available in this dataset")
 
     def predict_q(self, debug_models: pd.Series | np.ndarray) -> np.ndarray:
-        return np.array([self.per_llm_q_.get(str(m), self.global_q_) for m in debug_models], dtype=float)
+        raise ValueError("Sequential fallback outcomes are not available in this dataset")

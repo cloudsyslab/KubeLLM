@@ -10,34 +10,23 @@ All inputs are strictly **pre-run** — available after the Knowledge Agent prop
 
 Post-run artifacts (tokens, costs, verification reports, and debug outcomes) are never used as inputs.
 
-## Key Calibration Findings (Strict Nested Leave-One-Task-Out CV)
+## Evaluation limitations
 
-Every imputer, scaler, PCA projection, hyperparameter, post-hoc calibrator (grouped out-of-fold Platt, Temperature, or Isotonic), and conditional fallback rate is fitted strictly inside each outer training split across all 27 canonical KubeLLM scenarios (`data/`).
+This is an experimental baseline. The model configuration used by default was
+selected after comparing results on the same outer cross-validation folds.
+Those reported results do not independently validate that selection and may be
+optimistic. Evaluate the selected configuration on an untouched held-out set or
+nest the entire selection process before claiming generalization.
 
-### Empirical Repeat-Noise Brier Floors
+Only observed deterministic Ground Truth outcomes are used as success labels.
+Missing outcomes remain unknown and are excluded from success model training
+and evaluation. Previous results using `fail_except_server_error` inferred
+failures for unknown outcomes and should not be used as Ground Truth results.
 
-Because repeated runs of the same `(scenario, LLM)` pair have stochastic pass/fail outcomes, the irreducible repeat-variance floor bounds the best possible Brier score:
-
-| Population | Crash policy | Runs | Mixed cells | Hard Brier floor | Same-task LOO oracle | Best LOTO Model 1 |
-| --- | --- | ---: | ---: | ---: | ---: | ---: |
-| `open_source_5` | `exclude` | 596 | 38.8% | `0.101` | `0.125` | **`0.143`** |
-| `open_source_5` | `fail_except_server_error` | 663 | 46.7% | `0.115` | `0.139` | **`0.157`** |
-| `all_7` | `exclude` | 866 | 30.9% | `0.077` | `0.097` | **`0.117`** |
-| `all_7` | `fail_except_server_error` | 933 | 36.5% | `0.089` | `0.108` | **`0.130`** |
-
-### Calibration Comparison (LOTO, `exclude`)
-
-| Population | Model + Features | Calibration | Brier | Reliability | LogLoss | ECE | Mean Bias | Cal. Slope | AUC |
-| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `open_source_5` | `rf_balanced` (`response`) | `none` | `0.160` | `0.008` | `0.489` | `0.068` | `-0.037` | `1.24` | `0.818` |
-| `open_source_5` | `rf_unweighted` (`steps_pca`) | **`platt`** | **`0.143`** | `0.004` | `0.458` | `0.052` | `-0.008` | **`0.99`** | `0.850` |
-| `open_source_5` | `rf_balanced` (`steps_pca`) | **`temperature`** | **`0.143`** | **`0.003`** | **`0.456`** | **`0.045`** | `-0.017` | `0.97` | **`0.853`** |
-| `all_7` | `rf_balanced` (`response`) | `none` | `0.146` | `0.016` | `0.449` | `0.093` | `-0.083` | `1.46` | `0.855` |
-| `all_7` | `rf_unweighted` (`steps_pca`) | **`platt`** | **`0.117`** | **`0.001`** | **`0.377`** | **`0.027`** | **`-0.005`** | **`0.99`** | **`0.896`** |
-
-- **Platt and Temperature scaling** eliminate systematic bias and bring calibration slope to `0.97–0.99` (statistically significant Brier improvement over uncalibrated balanced RF on task-clustered 1,000-replicate bootstrap).
-- **Isotonic regression** overfits at 27 task groups, degrading log loss and AUC via step-function probability ties.
-- **Fallback eventual-success calibration (`gpt-6-luna` fallback, `open_source_5`, LOTO):** combining calibrated `p_success` with training-fold conditional fallback rate `q_hat` yields eventual-success Brier `0.056`, ECE `0.017–0.024`, and mean bias `<= 0.001` against the `94.0%` empirical eventual pass rate (`0.064` Brier under `fail_except_server_error`).
+Within-scenario and model repeat variance is descriptive. It is not a proven
+irreducible Brier score floor for models that use features that vary between
+plans. Existing historical runs do not establish sequential fallback attempts,
+so empirical fallback success and fallback predictions are unavailable.
 
 ## Quickstart
 
@@ -56,13 +45,13 @@ ollama pull mxbai-embed-large
 python3 -m prediction.success_model.features --build-cache
 ```
 
-### 3. Run strict nested Model 1 evaluation
+### 3. Run grouped Model 1 evaluation
 
 ```bash
 python3 -m prediction.success_model.evaluate --output-dir .local/success_model_eval --jobs 16
 ```
 
-This writes `model1_predictions.csv`, `model1_metrics.csv`, `model1_noise_floors.csv`, `model1_fallback_calibration.csv`, `model1_reliability.png`, and `report.md`.
+This writes `model1_predictions.csv`, `model1_metrics.csv`, `model1_within_cell_variance.csv`, `model1_fallback_calibration.csv`, `model1_reliability.png`, and `report.md`.
 
 ### 4. Train and run fast Model 1 inference
 

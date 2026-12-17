@@ -1,4 +1,4 @@
-"""Train and serialize the calibrated Model 1 (success probability + fallback) artifact."""
+"""Train and serialize the calibrated Model 1 (success probability) artifact."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ from .features import (
     PreRunFeatureTransformer,
     load_dataset,
 )
-from .models import EnsembleSuccessModel, FallbackRateEstimator, build_success_estimator
+from .models import EnsembleSuccessModel, build_success_estimator
 
 
 def build_model1(
@@ -81,11 +81,9 @@ def train_artifacts(args: argparse.Namespace) -> dict:
     )
     model1.fit(success_df, group_col="test_name")
 
-    fallback = FallbackRateEstimator().fit(full_df)
-
     args.output_dir.mkdir(parents=True, exist_ok=True)
     joblib.dump(
-        {"model": model1, "fallback": fallback, "embedding_columns": emb_cols},
+        {"model": model1, "embedding_columns": emb_cols},
         args.output_dir / "model1_success.joblib",
     )
 
@@ -102,8 +100,6 @@ def train_artifacts(args: argparse.Namespace) -> dict:
             "calibration": args.calibration,
             "pca_components": args.pca_components,
             "c_value": args.c_value,
-            "fallback_global_q": round(fallback.global_q_, 4),
-            "fallback_per_llm_q": {k: round(v, 4) for k, v in fallback.per_llm_q_.items()},
         },
         "response_features": RESPONSE_FEATURES,
         "embedding_dim": len(emb_cols),

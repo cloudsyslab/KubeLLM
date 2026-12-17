@@ -9,6 +9,7 @@ from pathlib import Path
 import joblib
 import numpy as np
 import pandas as pd
+import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
@@ -17,7 +18,6 @@ if str(ROOT) not in sys.path:
 from prediction.success_model.calibration import (  # noqa: E402
     CalibratedSuccessModel,
     brier_decomposition,
-    fallback_eventual_success,
     make_calibrator,
     success_metrics,
 )
@@ -61,27 +61,17 @@ def _synthetic_frame(n: int = 90, seed: int = 0) -> tuple[pd.DataFrame, list[str
     return frame, emb_cols
 
 
-def test_crash_policy_distinguishes_server_500_from_tool_parse_and_timeout():
-    df = pd.DataFrame(
-        {
-            "ground_truth_passed": [True, False, None, None, None],
-            "error_message": [
-                "",
-                "",
-                "Error asking question to debug agent: 'Timed Out'",
-                "Error asking question to debug agent: error parsing tool call (status code: 500)",
-                "Error asking question to debug agent: no user query found in messages (status code: 500)",
-            ],
-        }
-    )
-    exc = apply_crash_policy(df, "exclude")
-    assert exc["label_success"].notna().sum() == 2
-
-    cf = apply_crash_policy(df, "fail_except_server_error")
-    assert list(cf["label_success"].iloc[:4]) == [1.0, 0.0, 0.0, 0.0]
-    assert pd.isna(cf["label_success"].iloc[4])
-    assert list(cf["is_model_failure_crash"]) == [False, False, True, True, False]
-    assert list(cf["is_server_error"]) == [False, False, False, False, True]
+def test_missing_ground_truth_stays_unknown_for_all_error_types():
+    df = pd.DataFrame({
+        "ground_truth_passed": [True, False, None, None, None, None, None],
+        "error_message": ["", "", "Timed Out", "error parsing tool call (status code: 500)",
+                          "server error (status code: 500)", "connection refused", ""],
+    })
+    result = apply_crash_policy(df, "exclude")
+    assert result["label_success"].iloc[:2].tolist() == [1.0, 0.0]
+    assert result["label_success"].iloc[2:].isna().all()
+    with pytest.raises(ValueError):
+        apply_crash_policy(df, "fail_except_server_error")
 
 
 def test_extract_recommended_steps_and_scenario_family(tmp_path: Path):
@@ -143,23 +133,47 @@ def test_brier_decomposition_identity_on_binned_probabilities():
     assert np.isclose(m["brier"], exact_brier)
 
 
-def test_fallback_equation_and_end_to_end_predictor(tmp_path: Path):
+def test_fallback_unavailable_and_end_to_end_predictor(tmp_path: Path):
     frame, emb_cols = _synthetic_frame(90, seed=3)
     m1 = CalibratedSuccessModel(
         PreRunFeatureTransformer("steps_pca", emb_cols, pca_components=4),
         build_success_estimator("rf_unweighted", seed=3),
         calibration="platt",
     ).fit(frame, group_col="test_name")
-    fb = FallbackRateEstimator().fit(frame)
+    with pytest.raises(ValueError, match="Sequential fallback"):
+        FallbackRateEstimator().fit(frame)
 
-    joblib.dump({"model": m1, "fallback": fb, "embedding_columns": emb_cols}, tmp_path / "model1_success.joblib")
+    joblib.dump({"model": m1, "embedding_columns": emb_cols}, tmp_path / "model1_success.joblib")
     (tmp_path / "metadata.json").write_text(json.dumps({"crash_policy": "exclude"}), encoding="utf-8")
 
     predictor = SuccessPredictor.load(tmp_path)
     out = predictor.predict(frame.head(6))
-    expected_eventual = fallback_eventual_success(out["p_success"], out["q_fallback_given_fail"])
-    assert np.allclose(out["p_eventual_success"], expected_eventual)
     assert np.all((out["p_success"] > 0.0) & (out["p_success"] < 1.0))
 
     one = predictor.predict_one(frame.iloc[0].to_dict())
-    assert set(one) == {"debug_model", "p_success", "q_fallback_given_fail", "p_eventual_success"}
+    assert set(one) == {"debug_model", "p_success"}
+
+
+def test_unverified_fallback_results_are_unavailable():
+    from prediction.success_model.evaluate import evaluate_fallback_eventual_success
+
+    result = evaluate_fallback_eventual_success(pd.DataFrame(), {})
+    assert result.loc[0, "status"] == "unavailable"
+    assert "observed_eventual_rate" not in result.columns
+
+
+def test_legacy_inferred_ground_truth_artifact_is_rejected():
+    with pytest.raises(ValueError, match="inferred Ground Truth"):
+        SuccessPredictor({}, {"crash_policy": "fail_except_server_error"})
+
+
+def test_training_row_keeps_ground_truth_and_verifier_separate():
+    from prediction.feature_extraction import build_training_row
+
+    unknown = build_training_row("Check the pod", verification_status=True)
+    assert unknown["label_success"] == ""
+    assert unknown["verification_status"] == 1.0
+    disagreement = build_training_row("Check the pod", verification_status=True, ground_truth_passed=False)
+    assert disagreement["label_success"] == 0.0
+    assert disagreement["verification_status"] == 1.0
+    assert build_training_row("Check the pod", ground_truth_passed=True)["label_success"] == 1.0

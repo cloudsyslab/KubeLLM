@@ -1,8 +1,8 @@
-"""Strict nested grouped cross-validation for Model 1 (success probability & calibration).
+"""Grouped cross-validation for Model 1 (success probability & calibration).
 
 All preprocessing (median imputation, log1p, scaling, PCA), hyperparameter selection
 (regularization C, PCA dimension), grouped out-of-fold post-hoc calibration (Platt,
-Temperature, Isotonic), and conditional fallback-rate estimation are fitted strictly
+Temperature, Isotonic) are fitted
 inside each outer training split.
 
 Usage:
@@ -22,7 +22,6 @@ from sklearn.model_selection import GroupKFold, LeaveOneGroupOut
 from .calibration import (
     CALIBRATION_METHODS,
     clip_proba,
-    fallback_eventual_success,
     make_calibrator,
     success_metrics,
 )
@@ -31,13 +30,12 @@ from .features import (
     DEFAULT_EMBEDDING_CACHE,
     DEFAULT_EMBEDDING_MODEL,
     DEFAULT_OLLAMA_URL,
-    FALLBACK_LLM,
     OPEN_SOURCE_LLMS,
     ROOT,
     PreRunFeatureTransformer,
     load_dataset,
 )
-from .models import FallbackRateEstimator, build_success_estimator
+from .models import build_success_estimator
 
 POPULATIONS = {"open_source_5": OPEN_SOURCE_LLMS, "all_7": None}
 SCHEMES = {"leave_one_task_out": "test_name", "leave_one_family_out": "family"}
@@ -145,6 +143,7 @@ def compute_noise_floors(df_by_policy: dict[str, pd.DataFrame]) -> pd.DataFrame:
     for policy, frame in df_by_policy.items():
         labeled = frame[frame["label_success"].notna()]
         for pop_name, llms in POPULATIONS.items():
+            population = frame[frame["debug_model"].isin(llms)] if llms else frame
             sub = labeled[labeled["debug_model"].isin(llms)] if llms else labeled
             grp = sub.groupby(["test_name", "debug_model"])["label_success"]
             cell = grp.agg(["mean", "count"])
@@ -163,10 +162,12 @@ def compute_noise_floors(df_by_policy: dict[str, pd.DataFrame]) -> pd.DataFrame:
                 {
                     "crash_policy": policy,
                     "population": pop_name,
-                    "runs": int(len(sub)),
+                    "recorded_attempts": int(len(population)),
+                    "known_ground_truth": int(len(sub)),
+                    "unknown_ground_truth": int(len(population) - len(sub)),
                     "cells": int(len(cell)),
                     "mixed_cell_share": float(((cell["mean"] > 0) & (cell["mean"] < 1)).mean()),
-                    "hard_brier_floor": hard_floor,
+                    "within_cell_variance": hard_floor,
                     "same_task_loo_brier": float(np.mean((sub["label_success"] - loo) ** 2)),
                 }
             )
@@ -176,55 +177,12 @@ def compute_noise_floors(df_by_policy: dict[str, pd.DataFrame]) -> pd.DataFrame:
 def evaluate_fallback_eventual_success(
     m1_preds: pd.DataFrame, df_by_policy: dict[str, pd.DataFrame]
 ) -> pd.DataFrame:
-    """Evaluate predicted vs empirical eventual success under ``gpt-6-luna`` fallback (open_source_5, LOTO)."""
-    rows = []
-    for policy, full_df in df_by_policy.items():
-        labeled = full_df[full_df["label_success"].notna()].reset_index(drop=True)
-        fb_by_task_iter = (
-            labeled[labeled["debug_model"] == FALLBACK_LLM]
-            .set_index(["test_name", "iteration_index"])["label_success"]
-        )
-        fb_by_task = labeled[labeled["debug_model"] == FALLBACK_LLM].groupby("test_name")["label_success"].mean()
+    """Report unavailable until sequential fallback outcomes are recorded.
 
-        q_map: dict[tuple[str, str], float] = {}
-        for held_task in labeled["test_name"].unique():
-            est = FallbackRateEstimator(fallback_llm=FALLBACK_LLM).fit(labeled[labeled["test_name"] != held_task])
-            for llm in OPEN_SOURCE_LLMS:
-                q_map[(held_task, llm)] = float(est.predict_q(np.array([llm]))[0])
-
-        sub = m1_preds[
-            (m1_preds["crash_policy"] == policy)
-            & (m1_preds["population"] == "open_source_5")
-            & (m1_preds["scheme"] == "leave_one_task_out")
-        ].copy()
-        iter_map = full_df["iteration_index"]
-        sub["iteration_index"] = sub["row"].map(iter_map)
-        fb_actual = [
-            fb_by_task_iter.get((t, it), fb_by_task.get(t, np.nan))
-            for t, it in zip(sub["test_name"], sub["iteration_index"])
-        ]
-        sub["fb_actual"] = fb_actual
-        sub = sub.dropna(subset=["fb_actual"])
-        sub["eventual_actual"] = np.where(sub["actual"] == 1.0, 1.0, sub["fb_actual"])
-        sub["q_hat"] = [q_map[(t, m)] for t, m in zip(sub["test_name"], sub["debug_model"])]
-        sub["p_eventual"] = fallback_eventual_success(sub["predicted"], sub["q_hat"])
-
-        for (model, cal), grp in sub.groupby(["model", "calibration"], sort=False):
-            m = success_metrics(grp["eventual_actual"].to_numpy(), grp["p_eventual"].to_numpy())
-            rows.append(
-                {
-                    "crash_policy": policy,
-                    "model": model,
-                    "calibration": cal,
-                    "runs": int(len(grp)),
-                    "eventual_brier": m["brier"],
-                    "eventual_log_loss": m["log_loss"],
-                    "eventual_ece": m["ece"],
-                    "eventual_mean_bias": m["calibration_in_the_large"],
-                    "observed_eventual_rate": float(grp["eventual_actual"].mean()),
-                }
-            )
-    return pd.DataFrame(rows)
+    Matching scenario and iteration alone does not establish a shared plan or
+    an actual fallback attempt after the initial run.
+    """
+    return pd.DataFrame([{"status": "unavailable", "reason": "sequential fallback outcomes not recorded"}])
 
 
 def summarize_model1(preds: pd.DataFrame, replicates: int, seed: int) -> pd.DataFrame:
@@ -311,7 +269,7 @@ def plot_reliability(m1_preds: pd.DataFrame, out_path: Path) -> None:
             tab = g.groupby(bins).agg(p=("predicted", "mean"), y=("actual", "mean"), n=("actual", "size"))
             tab = tab[tab["n"] >= 5]
             ax.plot(tab["p"], tab["y"], marker="o", label=label)
-        ax.set_title(f"{pop} (LOTO-CV, crashes excluded)")
+        ax.set_title(f"{pop} (LOTO-CV, unknown outcomes excluded)")
         ax.set_xlabel("Mean predicted success probability")
         ax.grid(alpha=0.3)
     axes[0].set_ylabel("Observed success rate")
@@ -328,13 +286,15 @@ def write_report(
     fallback_df: pd.DataFrame,
 ) -> None:
     lines = [
-        "# KubeLLM Model 1 (Success Probability & Calibration) — Strict Nested Evaluation Report",
+        "# KubeLLM Model 1 (Success Probability & Calibration) — Grouped Evaluation Report",
         "",
         "Every imputer, scaler, PCA projection, hyperparameter (`C`, PCA dim), post-hoc calibrator "
-        "(Platt, Temperature, Isotonic), and conditional fallback rate was fitted strictly inside "
+        "(Platt, Temperature, Isotonic) were fitted inside "
         "each outer training split.",
         "",
-        "## 1. Empirical Brier Noise Floors (Irreducible Repeat-Run Ceiling)",
+        "## 1. Descriptive Within-Cell Variance",
+        "",
+        "These scenario-model aggregates do not bound performance for predictors that use per-plan features.",
         "",
         noise_floors.round(3).to_markdown(index=False),
         "",
@@ -363,7 +323,7 @@ def write_report(
     ]
     lines += [cal_view.sort_values("brier").round(3).to_markdown(index=False), ""]
 
-    lines += ["## 3. Best Calibration per Model (All Populations & Crash Policies, LOTO)", ""]
+    lines += ["## 3. Best Calibration per Model (Selected on the Reported LOTO Folds)", "", "These results are exploratory and selection can bias the reported performance.", ""]
     best_m1 = (
         m1_metrics[m1_metrics["scheme"] == "leave_one_task_out"]
         .sort_values("brier")
@@ -392,13 +352,9 @@ def write_report(
         .round(3)
         .to_markdown(index=False),
         "",
-        "## 4. Eventual Success Calibration with `gpt-6-luna` Fallback (`open_source_5`, LOTO)",
+        "## 4. Fallback Evaluation",
         "",
-        fallback_df.sort_values(["crash_policy", "eventual_brier"])
-        .groupby("crash_policy")
-        .head(8)
-        .round(3)
-        .to_markdown(index=False),
+        "Unavailable. These data do not establish sequential fallback attempts.",
         "",
         "![Model 1 Reliability](model1_reliability.png)",
         "",
@@ -407,7 +363,7 @@ def write_report(
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Strict nested evaluation for KubeLLM Model 1 (success probability).")
+    parser = argparse.ArgumentParser(description="Grouped evaluation for KubeLLM Model 1 (success probability).")
     parser.add_argument("--data", type=Path, default=ROOT / "data")
     parser.add_argument("--embedding-cache", type=Path, default=DEFAULT_EMBEDDING_CACHE)
     parser.add_argument("--embedding-model", default=DEFAULT_EMBEDDING_MODEL)
@@ -467,7 +423,7 @@ def main(argv: list[str] | None = None) -> int:
 
     m1_preds.to_csv(args.output_dir / "model1_predictions.csv", index=False)
     m1_metrics.to_csv(args.output_dir / "model1_metrics.csv", index=False)
-    noise_floors.to_csv(args.output_dir / "model1_noise_floors.csv", index=False)
+    noise_floors.to_csv(args.output_dir / "model1_within_cell_variance.csv", index=False)
     fallback_df.to_csv(args.output_dir / "model1_fallback_calibration.csv", index=False)
 
     plot_reliability(m1_preds, args.output_dir / "model1_reliability.png")
