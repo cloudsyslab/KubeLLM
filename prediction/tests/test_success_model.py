@@ -163,3 +163,40 @@ def test_fallback_equation_and_end_to_end_predictor(tmp_path: Path):
 
     one = predictor.predict_one(frame.iloc[0].to_dict())
     assert set(one) == {"debug_model", "p_success", "q_fallback_given_fail", "p_eventual_success"}
+
+
+def test_write_report_creates_markdown_in_output_dir(tmp_path: Path):
+    from prediction.success_model.evaluate import write_report
+
+    m1_metrics = pd.DataFrame(
+        [
+            {
+                "crash_policy": "exclude",
+                "population": "open_source_5",
+                "scheme": "leave_one_task_out",
+                "model": "rf_unweighted_steps_pca",
+                "calibration": "platt",
+                "brier": 0.143,
+                "brier_ci_low": 0.12,
+                "brier_ci_high": 0.16,
+                "reliability": 0.004,
+                "resolution": 0.11,
+                "log_loss": 0.458,
+                "ece": 0.052,
+                "calibration_in_the_large": -0.008,
+                "calibration_slope": 0.99,
+                "auc": 0.85,
+                "delta_brier_vs_rf_bal": -0.017,
+                "sig_vs_rf_bal": True,
+            }
+        ]
+    )
+    noise_floors = pd.DataFrame([{"crash_policy": "exclude", "population": "open_source_5", "hard_brier_floor": 0.101}])
+    fallback_df = pd.DataFrame(
+        [{"crash_policy": "exclude", "model": "rf_unweighted_steps_pca", "calibration": "platt", "eventual_brier": 0.056}]
+    )
+    write_report(tmp_path, m1_metrics, noise_floors, fallback_df)
+    report = (tmp_path / "report.md").read_text(encoding="utf-8")
+    assert "Model 1 (Success Probability & Calibration)" in report
+    assert "model1_reliability.png" in report
+

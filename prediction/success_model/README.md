@@ -29,15 +29,18 @@ Because repeated runs of the same `(scenario, LLM)` pair have stochastic pass/fa
 
 | Population | Model + Features | Calibration | Brier | Reliability | LogLoss | ECE | Mean Bias | Cal. Slope | AUC |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `open_source_5` | `rf_balanced` (`response`) | `none` | `0.160` | `0.008` | `0.489` | `0.068` | `-0.037` | `1.24` | `0.818` |
-| `open_source_5` | `rf_unweighted` (`steps_pca`) | **`platt`** | **`0.143`** | `0.004` | `0.458` | `0.052` | `-0.008` | **`0.99`** | `0.850` |
-| `open_source_5` | `rf_balanced` (`steps_pca`) | **`temperature`** | **`0.143`** | **`0.003`** | **`0.456`** | **`0.045`** | `-0.017` | `0.97` | **`0.853`** |
-| `all_7` | `rf_balanced` (`response`) | `none` | `0.146` | `0.016` | `0.449` | `0.093` | `-0.083` | `1.46` | `0.855` |
-| `all_7` | `rf_unweighted` (`steps_pca`) | **`platt`** | **`0.117`** | **`0.001`** | **`0.377`** | **`0.027`** | **`-0.005`** | **`0.99`** | **`0.896`** |
+| `open_source_5` | `rf_balanced` (`response`) | `none` | `0.160` | `0.006` | `0.496` | `0.063` | `-0.037` | `1.24` | `0.841` |
+| `open_source_5` | `rf_unweighted` (`steps_pca`) | **`platt`** | **`0.143`** | `0.007` | `0.458` | `0.060` | `+0.012` | **`0.99`** | `0.850` |
+| `open_source_5` | `rf_balanced` (`steps_pca`) | **`temperature`** | **`0.143`** | **`0.003`** | **`0.456`** | **`0.045`** | `-0.020` | `0.97` | **`0.853`** |
+| `all_7` | `rf_balanced` (`response`) | `none` | `0.146` | `0.013` | `0.461` | `0.093` | `-0.083` | `1.46` | `0.869` |
+| `all_7` | `rf_unweighted` (`steps_pca`) | **`platt`** | **`0.117`** | **`0.001`** | **`0.377`** | **`0.027`** | **`+0.007`** | **`0.99`** | **`0.896`** |
+
+![Model 1 Reliability Diagram](results/model1_reliability.png)
 
 - **Platt and Temperature scaling** eliminate systematic bias and bring calibration slope to `0.97–0.99` (statistically significant Brier improvement over uncalibrated balanced RF on task-clustered 1,000-replicate bootstrap).
 - **Isotonic regression** overfits at 27 task groups, degrading log loss and AUC via step-function probability ties.
 - **Fallback eventual-success calibration (`gpt-6-luna` fallback, `open_source_5`, LOTO):** combining calibrated `p_success` with training-fold conditional fallback rate `q_hat` yields eventual-success Brier `0.056`, ECE `0.017–0.024`, and mean bias `<= 0.001` against the `94.0%` empirical eventual pass rate (`0.064` Brier under `fail_except_server_error`).
+- **Committed results pack (`results/`):** [full report](results/report.md), [`model1_metrics.csv`](results/model1_metrics.csv), [`model1_noise_floors.csv`](results/model1_noise_floors.csv), [`model1_fallback_calibration.csv`](results/model1_fallback_calibration.csv), and [`model1_reliability.png`](results/model1_reliability.png) (raw 34 MB per-fold `model1_predictions.csv` is omitted and regenerable via `evaluate.py`).
 
 ## Quickstart
 

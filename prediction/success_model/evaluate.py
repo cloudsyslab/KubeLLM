@@ -471,7 +471,7 @@ def main(argv: list[str] | None = None) -> int:
     fallback_df.to_csv(args.output_dir / "model1_fallback_calibration.csv", index=False)
 
     plot_reliability(m1_preds, args.output_dir / "model1_reliability.png")
-    write_report(args.output_dir / "report.md", m1_metrics, noise_floors, fallback_df)
+    write_report(args.output_dir, m1_metrics, noise_floors, fallback_df)
     print(f"Saved Model 1 evaluation outputs to {args.output_dir}")
     return 0
 
