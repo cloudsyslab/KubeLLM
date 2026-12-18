@@ -28,6 +28,12 @@ irreducible Brier score floor for models that use features that vary between
 plans. Existing historical runs do not establish sequential fallback attempts,
 so empirical fallback success and fallback predictions are unavailable.
 
+The files in `results/` are historical outputs produced before these corrections.
+They include inferred outcomes and unsupported fallback and floor claims. They
+are retained for provenance and must not be used as validated results. Run the
+corrected evaluation to produce new results.
+
+
 ## Quickstart
 
 ### 1. Install dependencies

@@ -177,3 +177,39 @@ def test_training_row_keeps_ground_truth_and_verifier_separate():
     assert disagreement["label_success"] == 0.0
     assert disagreement["verification_status"] == 1.0
     assert build_training_row("Check the pod", ground_truth_passed=True)["label_success"] == 1.0
+
+
+def test_write_report_creates_markdown_in_output_dir(tmp_path: Path):
+    from prediction.success_model.evaluate import write_report
+
+    m1_metrics = pd.DataFrame(
+        [
+            {
+                "crash_policy": "exclude",
+                "population": "open_source_5",
+                "scheme": "leave_one_task_out",
+                "model": "rf_unweighted_steps_pca",
+                "calibration": "platt",
+                "brier": 0.143,
+                "brier_ci_low": 0.12,
+                "brier_ci_high": 0.16,
+                "reliability": 0.004,
+                "resolution": 0.11,
+                "log_loss": 0.458,
+                "ece": 0.052,
+                "calibration_in_the_large": -0.008,
+                "calibration_slope": 0.99,
+                "auc": 0.85,
+                "delta_brier_vs_rf_bal": -0.017,
+                "sig_vs_rf_bal": True,
+            }
+        ]
+    )
+    noise_floors = pd.DataFrame([{"crash_policy": "exclude", "population": "open_source_5", "within_cell_variance": 0.101}])
+    fallback_df = pd.DataFrame(
+        [{"crash_policy": "exclude", "model": "rf_unweighted_steps_pca", "calibration": "platt", "eventual_brier": 0.056}]
+    )
+    write_report(tmp_path, m1_metrics, noise_floors, fallback_df)
+    report = (tmp_path / "report.md").read_text(encoding="utf-8")
+    assert "Model 1 (Success Probability & Calibration)" in report
+    assert "model1_reliability.png" in report
