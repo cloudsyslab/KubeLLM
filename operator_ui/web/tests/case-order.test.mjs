@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { orderCases } from "../src/options/launch/case-order.ts";
+import { loadTypeScript } from "./load-ts.mjs";
+const { orderCases } = await loadTypeScript("/src/options/launch/case-order.ts");
 
 test("run order preserves cases supplied by the live runner catalog", () => {
   const selection = ["new_runner_case", "wrong_port"];

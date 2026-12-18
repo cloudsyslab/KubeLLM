@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { selectDataMode } from "../src/api/dataMode.ts";
+import { loadTypeScript } from "./load-ts.mjs";
+const { selectDataMode } = await loadTypeScript("/src/api/dataMode.ts");
 
 test("live is the default and the demo requires an explicit selection", () => {
   assert.equal(selectDataMode(undefined), "api");

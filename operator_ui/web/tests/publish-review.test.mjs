@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { checkedContent, previewIsValid } from "../src/options/publish/review.ts";
+import { loadTypeScript } from "./load-ts.mjs";
+const { checkedContent, previewIsValid } = await loadTypeScript("/src/options/publish/review.ts");
 
 test("only accepts exact UTF-8 file contents matching the preview manifest", async () => {
   const content = "Results: ✓\n";

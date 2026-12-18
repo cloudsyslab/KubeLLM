@@ -6,7 +6,7 @@ It replaces `operator_ui/static/` once the backend serves its build.
 
 ## Run it
 
-Requires Node 20 or newer (the lab has Node 24 under `~/.local/share/nodejs`).
+Requires Node 20.19+ or Node 22.12+ (the lab has Node 24 under `~/.local/share/nodejs`).
 
 ```sh
 cd operator_ui/web
@@ -49,7 +49,7 @@ operator_ui/service.sh stop
 ```
 
 The service script validates the explicit lane selector, builds the frontend
-with the server's Node 20+ installation, and manages a private PID and log
+with a supported server Node installation, and manages a private PID and log
 under the selected state directory (`.local/operator_ui/` by default). From the workstation, run
 `ssh -N -L 8787:127.0.0.1:8787 <server>` and open `http://127.0.0.1:8787`.
 
