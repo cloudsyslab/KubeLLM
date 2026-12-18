@@ -11,10 +11,11 @@ import type {
   TelemetrySample,
   TopologySnapshot,
 } from "./types";
+import { selectDataMode } from "./dataMode";
 
 // One interface, two sources. Fixture mode reads the committed snapshot of real
-// recorded exports; api mode calls the FastAPI backend. Select with
-// VITE_OPERATOR_DATA=api at build time (default: fixture).
+// recorded exports; api mode calls the FastAPI backend. Live is the default;
+// select the demo explicitly with VITE_OPERATOR_DATA=fixture.
 export interface OperatorApi {
   source: DataSourceInfo;
   isLive: boolean;
@@ -201,7 +202,7 @@ export function openJobEvents(id: string, onEvent: (event: JobEvent) => void, on
   return () => { closed = true; source.close(); };
 }
 
-export const api: OperatorApi = import.meta.env.VITE_OPERATOR_DATA === "api" ? httpApi : fixtureApi;
+export const api: OperatorApi = selectDataMode(import.meta.env.VITE_OPERATOR_DATA) === "fixture" ? fixtureApi : httpApi;
 
 export async function snapshotGeneratedAt(): Promise<string | undefined> {
   if (api.source.mode !== "fixture") return undefined;

@@ -6,17 +6,29 @@ It replaces `operator_ui/static/` once the backend serves its build.
 
 ## Run it
 
-Requires Node 20 or newer (the lab has Node 24 under `~/.local/share/nodejs`).
+Requires Node 20.19+ or Node 22.12+ (the lab has Node 24 under `~/.local/share/nodejs`).
 
 ```sh
 cd operator_ui/web
 npm ci
-npm run dev        # http://127.0.0.1:5190, fixture data
-npm run build      # type-check, then write dist/
+npm run dev        # http://127.0.0.1:5190, live backend
+npm run dev:demo   # explicit recorded snapshot and simulated operations
+npm run build      # type-check, then write a live build to dist/
+npm run build:demo # explicitly build the demo to dist/
 ```
 
 `dist/` and `node_modules/` are not committed. Build on the machine that serves
-the app. Live deployments must build with `VITE_OPERATOR_DATA=api`.
+the app. The development and preview servers proxy `/api` to
+`http://127.0.0.1:8787` by default, so start the private operator service there
+or forward that port over SSH. Set `KUBELLM_UI_API_ORIGIN` when the forwarded
+backend uses a different local address, for example:
+
+```sh
+KUBELLM_UI_API_ORIGIN=http://127.0.0.1:18787 npm run dev
+```
+
+If the backend is unavailable, the live app displays an API error and a retry
+button. It does not fall back to demo data.
 
 ## Private lab server
 
@@ -37,7 +49,7 @@ operator_ui/service.sh stop
 ```
 
 The service script validates the explicit lane selector, builds the frontend
-with the server's Node 20+ installation, and manages a private PID and log
+with a supported server Node installation, and manages a private PID and log
 under the selected state directory (`.local/operator_ui/` by default). From the workstation, run
 `ssh -N -L 8787:127.0.0.1:8787 <server>` and open `http://127.0.0.1:8787`.
 
@@ -47,8 +59,12 @@ under the selected state directory (`.local/operator_ui/` by default). From the 
 
 | Mode | Selected by | Reads |
 | --- | --- | --- |
-| Fixture (default) | nothing | `src/data/runs.snapshot.json`, the real recorded exports |
-| Live backend | `VITE_OPERATOR_DATA=api npm run build` | FastAPI endpoints in [API_CONTRACT.md](API_CONTRACT.md) |
+| Live backend (default) | `npm run dev` or `npm run build` | FastAPI endpoints in [API_CONTRACT.md](API_CONTRACT.md) |
+| Fixture demo | `npm run dev:demo` or `npm run build:demo` | `src/data/runs.snapshot.json`, the real recorded exports, plus simulated operational data |
+
+`VITE_OPERATOR_DATA=api` explicitly selects live mode and
+`VITE_OPERATOR_DATA=fixture` explicitly selects the demo. Other values fail
+startup or the build instead of silently selecting a mode.
 
 The snapshot is produced by the backend's own projector
 (`operator_ui.results.all_runs` → `public_run` plus case rows), so the two modes

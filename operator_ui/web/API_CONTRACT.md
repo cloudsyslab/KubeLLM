@@ -1,7 +1,7 @@
 # Operator web API contract
 
-What the web app expects from `operator_ui/app.py` in live mode
-(`VITE_OPERATOR_DATA=api`).
+What the web app expects from `operator_ui/app.py` in live mode (the default,
+or explicitly `VITE_OPERATOR_DATA=api`).
 
 ## Serving the build
 

@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { groundTruthLabel, verificationAgreement } from "../src/lib/verdict.ts";
+import { loadTypeScript } from "./load-ts.mjs";
+const { groundTruthLabel, verificationAgreement } = await loadTypeScript("/src/lib/verdict.ts");
 
 test("compares both verdicts for all known outcomes", () => {
   for (const truth of [true, false]) {
