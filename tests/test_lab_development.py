@@ -162,7 +162,8 @@ def test_remote_extract_launch_and_status(tmp_path):
     assert status.returncode == 0
     assert 'exit code: 0' in status.stdout
     assert 'completed' in status.stdout
-    assert (jobdir / 'source/hello.txt').read_text() == 'hello'
+    assert not (jobdir / 'source').exists()
+    assert (jobdir / 'manifest.json').exists()
 
 
 def test_remote_committed_candidate_missing_base_fails(tmp_path):
@@ -193,7 +194,9 @@ def test_remote_committed_candidate_restores_exact_sha(tmp_path):
     for key, value in [('user.name', 'Test'), ('user.email', 'test@example.invalid')]:
         subprocess.run(['git', '-C', str(repo), 'config', key, value], check=True)
     (repo / 'file.py').write_text('base\n')
-    subprocess.run(['git', '-C', str(repo), 'add', 'file.py'], check=True)
+    (repo / 'data').mkdir()
+    (repo / 'data/example.json').write_text('{}')
+    subprocess.run(['git', '-C', str(repo), 'add', 'file.py', 'data/example.json'], check=True)
     subprocess.run(['git', '-C', str(repo), 'commit', '-m', 'base'], check=True, stdout=subprocess.PIPE)
     base = subprocess.check_output(['git', '-C', str(repo), 'rev-parse', 'HEAD'], text=True).strip()
     subprocess.run(['git', 'clone', str(repo), str(candidate)], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -204,7 +207,7 @@ def test_remote_committed_candidate_restores_exact_sha(tmp_path):
     head = subprocess.check_output(['git', '-C', str(candidate), 'rev-parse', 'HEAD'], text=True).strip()
     bundle = tmp_path / 'candidate.bundle'
     subprocess.run(['git', '-C', str(candidate), 'bundle', 'create', str(bundle), 'HEAD', '^' + base], check=True)
-    manifest = json.dumps({'mode': 'committed', 'head': head, 'base': base}).encode()
+    manifest = json.dumps({'mode': 'committed', 'head': head, 'base': base, 'keep_workspace': True}).encode()
     job = 'd' * 32
     result = _run_remote(tmp_path, {'.kubellm-snapshot.json': manifest,
                                     '.kubellm-candidate.bundle': bundle.read_bytes()}, job, repo)
@@ -213,6 +216,7 @@ def test_remote_committed_candidate_restores_exact_sha(tmp_path):
     actual = subprocess.check_output(['git', '-C', str(source), 'rev-parse', 'HEAD'], text=True).strip()
     assert actual == head
     assert (source / 'file.py').read_text() == 'candidate\n'
+    assert not (source / 'data').exists()
 
 
 def test_committed_range_rejects_secret_in_intermediate_commit(tmp_path, monkeypatch):
@@ -298,3 +302,130 @@ def test_stream_hash_supports_multichunk_binary_content():
     import hashlib
     contents = b'a' * (1024 * 1024) + b'b'
     assert bridge.sha256_stream(io.BytesIO(contents)) == hashlib.sha256(contents).hexdigest()
+
+
+def test_remote_insufficient_space_removes_partial_job(tmp_path):
+    import base64
+    import hashlib
+    import subprocess
+    script = bridge.REMOTE_RUN.replace('reserve = 1024 * 1024 * 1024', 'reserve = 10**30')
+    archive = _remote_archive({'source.py': b'content'})
+    job = 'e' * 32
+    result = subprocess.run([sys.executable, '-c', script, job, base64.b64encode(b'true').decode(),
+                             hashlib.sha256(archive).hexdigest()], input=archive,
+                            capture_output=True, env=dict(os.environ, HOME=str(tmp_path)))
+    directory = tmp_path / '.local/state/kubellm-development/jobs' / job
+    assert result.returncode != 0
+    assert (directory / 'setup-failed').exists()
+    assert not (directory / 'source').exists()
+    assert not (directory / 'snapshot.tar.gz').exists()
+
+
+def test_remote_with_data_stages_and_cleans_its_own_files(tmp_path):
+    import json
+    import subprocess
+    import time
+    repo = tmp_path / 'repository'
+    subprocess.run(['git', 'init', str(repo)], check=True, stdout=subprocess.PIPE)
+    for key, value in [('user.name', 'Test'), ('user.email', 'test@example.invalid')]:
+        subprocess.run(['git', '-C', str(repo), 'config', key, value], check=True)
+    (repo / 'data').mkdir()
+    (repo / 'data/example.json').write_text('{"ok":true}')
+    subprocess.run(['git', '-C', str(repo), 'add', 'data/example.json'], check=True)
+    subprocess.run(['git', '-C', str(repo), 'commit', '-m', 'base'], check=True, stdout=subprocess.PIPE)
+    base = subprocess.check_output(['git', '-C', str(repo), 'rev-parse', 'HEAD'], text=True).strip()
+    manifest = json.dumps({'mode': 'working', 'with_data': True, 'data_base': base}).encode()
+    job = 'f' * 32
+    result = _run_remote(tmp_path, {'.kubellm-snapshot.json': manifest}, job, repo)
+    assert result.returncode == 0, result.stderr
+    directory = tmp_path / '.local/state/kubellm-development/jobs' / job
+    for _ in range(100):
+        if (directory / 'exit-code').exists(): break
+        time.sleep(.02)
+    assert (directory / 'exit-code').read_text().strip() == '0'
+    assert not (directory / 'source').exists()
+    assert not (directory / 'data.tar').exists()
+    assert (directory / 'output.log').read_text() == 'completed'
+
+
+def test_cleanup_requires_recorded_completion_and_preserves_log(tmp_path):
+    import subprocess
+    job = '1' * 32
+    directory = tmp_path / '.local/state/kubellm-development/jobs' / job
+    (directory / 'source').mkdir(parents=True)
+    (directory / 'source/file').write_text('data')
+    (directory / 'output.log').write_text('result')
+    env = dict(os.environ, HOME=str(tmp_path))
+    result = subprocess.run([sys.executable, '-c', bridge.REMOTE_CLEAN, job], env=env, capture_output=True)
+    assert result.returncode != 0
+    assert (directory / 'source/file').exists()
+    (directory / 'exit-code').write_text('0')
+    result = subprocess.run([sys.executable, '-c', bridge.REMOTE_CLEAN, job], env=env, capture_output=True)
+    assert result.returncode == 0
+    assert not (directory / 'source').exists()
+    assert (directory / 'output.log').read_text() == 'result'
+    assert (directory / 'exit-code').read_text() == '0'
+
+
+def test_committed_end_to_end_small_fixture(tmp_path, monkeypatch):
+    import base64
+    import hashlib
+    import subprocess
+    import time
+    repo = tmp_path / 'repository'
+    subprocess.run(['git', 'init', str(repo)], check=True, stdout=subprocess.PIPE)
+    for key, value in [('user.name', 'Test'), ('user.email', 'test@example.invalid')]:
+        subprocess.run(['git', '-C', str(repo), 'config', key, value], check=True)
+    (repo / 'data').mkdir()
+    (repo / 'data/item.json').write_text('{}')
+    (repo / 'source.py').write_text('base\n')
+    subprocess.run(['git', '-C', str(repo), 'add', '.'], check=True)
+    subprocess.run(['git', '-C', str(repo), 'commit', '-m', 'base'], check=True, stdout=subprocess.PIPE)
+    base = subprocess.check_output(['git', '-C', str(repo), 'rev-parse', 'HEAD'], text=True).strip()
+    subprocess.run(['git', '-C', str(repo), 'update-ref', 'refs/remotes/origin/main', base], check=True)
+    (repo / 'source.py').write_text('changed\n')
+    subprocess.run(['git', '-C', str(repo), 'commit', '-am', 'candidate'], check=True, stdout=subprocess.PIPE)
+    head = subprocess.check_output(['git', '-C', str(repo), 'rev-parse', 'HEAD'], text=True).strip()
+    monkeypatch.setattr(bridge, 'ROOT', repo)
+    archive = io.BytesIO()
+    bridge.make_committed_snapshot(archive)
+    raw = archive.getvalue()
+    script = bridge.REMOTE_RUN.replace("pathlib.Path('/home/minh/KubeLLM')", 'pathlib.Path(sys.argv[4])')
+    job = '2' * 32
+    command = base64.b64encode(b'git rev-parse HEAD; test ! -e data').decode()
+    result = subprocess.run([sys.executable, '-c', script, job, command, hashlib.sha256(raw).hexdigest(), str(repo)],
+                            input=raw, capture_output=True, env=dict(os.environ, HOME=str(tmp_path)))
+    assert result.returncode == 0, result.stderr
+    directory = tmp_path / '.local/state/kubellm-development/jobs' / job
+    for _ in range(150):
+        if (directory / 'exit-code').exists(): break
+        time.sleep(.02)
+    assert (directory / 'exit-code').read_text().strip() == '0'
+    assert head in (directory / 'output.log').read_text()
+    assert not (directory / 'source').exists()
+
+
+def test_remote_limits_logs_and_records_truncation(tmp_path):
+    import base64
+    import hashlib
+    import json
+    import subprocess
+    import time
+    job = '3' * 32
+    manifest = json.dumps({'mode': 'working', 'with_data': False}).encode()
+    archive = _remote_archive({'.kubellm-snapshot.json': manifest})
+    script = bridge.REMOTE_RUN.replace('max_log = 64 * 1024 * 1024', 'max_log = 16')
+    command = base64.b64encode(b'printf 123456789012345678901234567890').decode()
+    result = subprocess.run([sys.executable, '-c', script, job, command, hashlib.sha256(archive).hexdigest()],
+                            input=archive, capture_output=True, env=dict(os.environ, HOME=str(tmp_path)))
+    assert result.returncode == 0, result.stderr
+    directory = tmp_path / '.local/state/kubellm-development/jobs' / job
+    for _ in range(150):
+        if (directory / 'exit-code').exists(): break
+        time.sleep(.02)
+    assert (directory / 'exit-code').read_text().strip() == '0'
+    assert (directory / 'output.log').stat().st_size == 16
+    assert (directory / 'output-truncated').is_file()
+    status = subprocess.run([sys.executable, '-c', bridge.REMOTE_STATUS, job],
+                            capture_output=True, text=True, env=dict(os.environ, HOME=str(tmp_path)))
+    assert 'output: truncated' in status.stdout

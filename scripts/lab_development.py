@@ -130,7 +130,7 @@ def audit_commit_range(head, base, allow_sanitized_data=False):
             raise RuntimeError('Committed transfer contains binary or possible credential material.')
 
 
-def make_committed_snapshot(output, allow_sanitized_data=False):
+def make_committed_snapshot(output, allow_sanitized_data=False, with_data=False, keep_workspace=False):
     """Transfer an audited incremental bundle of commits newer than the shared base."""
     head = git('rev-parse', 'HEAD').decode().strip()
     base = git('merge-base', 'HEAD', 'origin/main').decode().strip()
@@ -142,14 +142,14 @@ def make_committed_snapshot(output, allow_sanitized_data=False):
         with tarfile.open(fileobj=output, mode='w:gz') as tar:
             if bundle.exists():
                 tar.add(bundle, arcname='.kubellm-candidate.bundle')
-            manifest = json.dumps({'head': head, 'base': base, 'mode': 'committed'}, sort_keys=True).encode()
+            manifest = json.dumps({'head': head, 'base': base, 'mode': 'committed', 'with_data': with_data, 'keep_workspace': keep_workspace}, sort_keys=True).encode()
             info = tarfile.TarInfo('.kubellm-snapshot.json')
             info.size = len(manifest)
             info.mode = 0o600
             tar.addfile(info, io.BytesIO(manifest))
 
 
-def make_snapshot(output, included=(), excluded=(), with_data=True):
+def make_snapshot(output, included=(), excluded=(), with_data=False, keep_workspace=False):
     tracked = set(git('ls-files', '-z').decode().split('\0')) - {''}
     untracked = set(git('ls-files', '--others', '--exclude-standard', '-z').decode().split('\0')) - {''}
     selected = set(included)
@@ -211,15 +211,15 @@ def make_snapshot(output, included=(), excluded=(), with_data=True):
                 digest.update(info.linkname.encode())
             digest.update(b'\0')
         manifest = json.dumps({'head': git('rev-parse', 'HEAD').decode().strip(),
-                               'file_count': len(names), 'content_digest': digest.hexdigest(), 'mode': 'working', 'with_data': with_data, 'data_base': data_base}, sort_keys=True).encode()
+                               'file_count': len(names), 'content_digest': digest.hexdigest(), 'mode': 'working', 'with_data': with_data, 'data_base': data_base, 'keep_workspace': keep_workspace}, sort_keys=True).encode()
         info = tarfile.TarInfo('.kubellm-snapshot.json')
         info.size = len(manifest)
         info.mode = 0o600
         tar.addfile(info, io.BytesIO(manifest))
 
 
-REMOTE_RUN = r'''
-import base64, hashlib, json, os, pathlib, subprocess, sys, tarfile
+REMOTE_RUN = r"""
+import base64, hashlib, json, os, pathlib, shutil, subprocess, sys, tarfile
 job, command, expected = sys.argv[1], base64.b64decode(sys.argv[2]).decode(), sys.argv[3]
 root = pathlib.Path.home() / '.local/state/kubellm-development/jobs'
 root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -227,96 +227,134 @@ os.chmod(root, 0o700)
 d = root / job
 d.mkdir(mode=0o700)
 source = d / 'source'
-source.mkdir(mode=0o700)
 archive = d / 'snapshot.tar.gz'
-digest = hashlib.sha256()
-with archive.open('wb') as f:
-    while True:
-        chunk = sys.stdin.buffer.read(1048576)
-        if not chunk: break
-        f.write(chunk)
-        digest.update(chunk)
-if digest.hexdigest() != expected: raise ValueError('snapshot checksum mismatch')
-(d / 'snapshot-sha256').write_text(expected + '\n')
-with tarfile.open(archive, 'r:gz') as tar:
-    members = tar.getmembers()
-    for m in members:
-        p = pathlib.PurePosixPath(m.name)
-        if p.is_absolute() or '..' in p.parts or not (m.isfile() or m.issym()):
-            raise ValueError('unsafe snapshot member')
-        if m.issym():
-            target = pathlib.PurePosixPath(m.linkname)
-            if target.is_absolute(): raise ValueError('unsafe snapshot link')
-            resolved = (source / p.parent / target).resolve()
-            if not resolved.is_relative_to(source.resolve()): raise ValueError('unsafe snapshot link')
-    # Extract regular files before links, so no member can traverse an archive link.
-    for m in members:
-        if m.isfile():
-            path = source / m.name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with tar.extractfile(m) as src, path.open('xb') as dst:
-                while True:
-                    data = src.read(1048576)
-                    if not data: break
-                    dst.write(data)
-            path.chmod(m.mode & 0o777)
-    for m in members:
-        if m.issym():
-            path = source / m.name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.symlink_to(m.linkname)
-archive.unlink()
-manifest = json.loads((source / '.kubellm-snapshot.json').read_text())
-if manifest.get('mode') == 'working' and manifest.get('with_data'):
-    repo = pathlib.Path('/home/minh/KubeLLM')
-    data_archive = d / 'data.tar'
-    with data_archive.open('wb') as f:
-        subprocess.run(['git', '-C', str(repo), 'archive', '--format=tar', manifest['data_base'], 'data'], stdout=f, check=True)
-    with tarfile.open(data_archive, 'r:') as tar:
-        for m in tar:
+launched = False
+reserve = 1024 * 1024 * 1024
+
+def ensure_space(required):
+    if shutil.disk_usage(d).free < reserve + required:
+        raise RuntimeError('Insufficient lab disk space for this validation; no automatic cleanup of other jobs was attempted.')
+
+def tree_size(repo, commit, data):
+    rows = subprocess.check_output(['git', '-C', str(repo), 'ls-tree', '-rlz', commit])
+    total = 0
+    for row in rows.split(b'\0'):
+        if not row: continue
+        metadata, name = row.split(b'\t', 1)
+        fields = metadata.split()
+        if fields[1] != b'blob': continue
+        if not data and (name == b'data' or name.startswith(b'data/')): continue
+        if fields[3] != b'-': total += int(fields[3])
+    return total
+
+def remove_work():
+    for name in ('source', 'transfer'):
+        path = d / name
+        if path.is_symlink(): path.unlink()
+        elif path.exists(): shutil.rmtree(path)
+    for name in ('snapshot.tar.gz', 'data.tar'):
+        path = d / name
+        if path.exists() or path.is_symlink(): path.unlink()
+
+try:
+    source.mkdir(mode=0o700)
+    digest = hashlib.sha256()
+    with archive.open('wb') as f:
+        while True:
+            chunk = sys.stdin.buffer.read(1048576)
+            if not chunk: break
+            ensure_space(len(chunk))
+            f.write(chunk)
+            digest.update(chunk)
+    if digest.hexdigest() != expected: raise ValueError('snapshot checksum mismatch')
+    (d / 'snapshot-sha256').write_text(expected + '\n')
+    with tarfile.open(archive, 'r:gz') as tar:
+        members = tar.getmembers()
+        ensure_space(sum(m.size for m in members if m.isfile()))
+        for m in members:
             p = pathlib.PurePosixPath(m.name)
-            if p.is_absolute() or '..' in p.parts or not p.parts or p.parts[0] != 'data':
-                raise ValueError('unsafe data archive path')
-            path = source / p
-            if m.isdir():
-                path.mkdir(parents=True, exist_ok=True)
-            elif m.isfile():
+            if p.is_absolute() or '..' in p.parts or not (m.isfile() or m.issym()):
+                raise ValueError('unsafe snapshot member')
+            if m.issym():
+                target = pathlib.PurePosixPath(m.linkname)
+                if target.is_absolute(): raise ValueError('unsafe snapshot link')
+                resolved = (source / p.parent / target).resolve()
+                if not resolved.is_relative_to(source.resolve()): raise ValueError('unsafe snapshot link')
+        for m in members:
+            if m.isfile():
+                path = source / m.name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 with tar.extractfile(m) as src, path.open('xb') as dst:
-                    while True:
-                        part = src.read(1048576)
-                        if not part: break
-                        dst.write(part)
+                    shutil.copyfileobj(src, dst)
                 path.chmod(m.mode & 0o777)
-            else: raise ValueError('unsupported data archive member')
-    data_archive.unlink()
-if manifest.get('mode') == 'committed':
-    transfer = d / 'transfer'
-    source.rename(transfer)
+        for m in members:
+            if m.issym():
+                path = source / m.name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.symlink_to(m.linkname)
+    archive.unlink()
+    manifest = json.loads((source / '.kubellm-snapshot.json').read_text())
+    (d / 'manifest.json').write_text(json.dumps(manifest, sort_keys=True) + '\n')
     repo = pathlib.Path('/home/minh/KubeLLM')
-    subprocess.run(['git', '-C', str(repo), 'cat-file', '-e', manifest['base'] + '^{commit}'], check=True)
-    subprocess.run(['git', 'clone', '--shared', '--no-checkout', str(repo), str(source)], check=True)
-    bundle = transfer / '.kubellm-candidate.bundle'
-    if bundle.exists():
-        subprocess.run(['git', '-C', str(source), 'fetch', '--no-write-fetch-head', str(bundle), 'HEAD'], check=True)
-    subprocess.run(['git', '-C', str(source), 'checkout', '--detach', manifest['head']], check=True)
-    actual = subprocess.check_output(['git', '-C', str(source), 'rev-parse', 'HEAD'], text=True).strip()
-    if actual != manifest['head']: raise ValueError('candidate commit does not match manifest')
-(d / 'command.json').write_text(json.dumps({'command': command}) + '\n')
-runner = "import os,pathlib,subprocess,sys; d=pathlib.Path(sys.argv[1]); p=subprocess.run(['bash','-lc',sys.argv[2]],cwd=d/'source'); (d/'exit-code').write_text(str(p.returncode)+'\\n')"
-with (d / 'output.log').open('ab', buffering=0) as log:
-    p = subprocess.Popen([sys.executable, '-c', runner, str(d), command], stdin=subprocess.DEVNULL,
-                         stdout=log, stderr=log, start_new_session=True, close_fds=True)
-(d / 'pid').write_text(str(p.pid) + '\n')
-print(job, flush=True)
-'''
+    if manifest.get('mode') == 'working' and manifest.get('with_data'):
+        ensure_space(tree_size(repo, manifest['data_base'], True) * 2)
+        process = subprocess.Popen(['git', '-C', str(repo), 'archive', '--format=tar', manifest['data_base'], 'data'], stdout=subprocess.PIPE)
+        try:
+            with tarfile.open(fileobj=process.stdout, mode='r|') as tar:
+                for m in tar:
+                    p = pathlib.PurePosixPath(m.name)
+                    if p.is_absolute() or '..' in p.parts or not p.parts or p.parts[0] != 'data':
+                        raise ValueError('unsafe data archive path')
+                    path = source / p
+                    if m.isdir(): path.mkdir(parents=True, exist_ok=True)
+                    elif m.isfile():
+                        ensure_space(m.size)
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        with tar.extractfile(m) as src, path.open('xb') as dst:
+                            shutil.copyfileobj(src, dst)
+                        path.chmod(m.mode & 0o777)
+                    else: raise ValueError('unsupported data archive member')
+            if process.wait() != 0: raise RuntimeError('Could not stage benchmark data')
+        finally:
+            if process.poll() is None: process.kill(); process.wait()
+    if manifest.get('mode') == 'committed':
+        transfer = d / 'transfer'
+        source.rename(transfer)
+        subprocess.run(['git', '-C', str(repo), 'cat-file', '-e', manifest['base'] + '^{commit}'], check=True)
+        subprocess.run(['git', 'clone', '--shared', '--no-checkout', str(repo), str(source)], check=True)
+        bundle = transfer / '.kubellm-candidate.bundle'
+        if bundle.exists():
+            subprocess.run(['git', '-C', str(source), 'fetch', '--no-write-fetch-head', str(bundle), 'HEAD'], check=True)
+        ensure_space(tree_size(source, manifest['head'], bool(manifest.get('with_data'))) * 2)
+        if not manifest.get('with_data'):
+            subprocess.run(['git', '-C', str(source), 'sparse-checkout', 'init', '--no-cone'], check=True)
+            (source / '.git/info/sparse-checkout').write_text('/*\n!/data/\n')
+        subprocess.run(['git', '-C', str(source), 'checkout', '--detach', manifest['head']], check=True)
+        actual = subprocess.check_output(['git', '-C', str(source), 'rev-parse', 'HEAD'], text=True).strip()
+        if actual != manifest['head']: raise ValueError('candidate commit does not match manifest')
+        shutil.rmtree(transfer)
+    (d / 'command.json').write_text(json.dumps({'command': command}) + '\n')
+    runner = "import pathlib,shutil,subprocess,sys\nd=pathlib.Path(sys.argv[1])\nmax_log = 64 * 1024 * 1024\nreserve = 1024 * 1024 * 1024\nwritten=0\ntruncated=False\ntry:\n    process=subprocess.Popen(['bash','-lc',sys.argv[2]],cwd=d/'source',stdout=subprocess.PIPE,stderr=subprocess.STDOUT)\n    while True:\n        chunk=process.stdout.read(65536)\n        if not chunk: break\n        available=max(0,min(max_log-written,shutil.disk_usage(d).free-reserve))\n        if available:\n            out=chunk[:available]\n            sys.stdout.buffer.write(out)\n            sys.stdout.buffer.flush()\n            written+=len(out)\n        if available<len(chunk): truncated=True\n    result=process.wait()\nexcept Exception as exc:\n    print('Job launch failed:',type(exc).__name__,flush=True)\n    result=1\nfinally:\n    if truncated: (d/'output-truncated').write_text('Output exceeded the log limit or disk reserve.\\n')\n    if sys.argv[3]=='0':\n        try: shutil.rmtree(d/'source')\n        except Exception as exc: print('Workspace cleanup failed:',type(exc).__name__,flush=True)\n(d/'exit-code').write_text(str(result)+'\\n')\n"
+    with (d / 'output.log').open('ab', buffering=0) as log:
+        process = subprocess.Popen([sys.executable, '-c', runner, str(d), command, '1' if manifest.get('keep_workspace') else '0'], stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True, close_fds=True)
+    launched = True
+    (d / 'pid').write_text(str(process.pid) + '\n')
+    print(job, flush=True)
+except BaseException:
+    if not launched:
+        try: remove_work()
+        finally: (d / 'setup-failed').write_text('Job setup failed; no job was launched.\n')
+    raise
+"""
 REMOTE_STATUS = r'''
 import os, pathlib, sys
 j = pathlib.Path.home()/'.local/state/kubellm-development/jobs'/sys.argv[1]
 if not j.is_dir(): raise SystemExit('Unknown job')
 print('job:', sys.argv[1])
+if (j/'output-truncated').exists(): print('output: truncated at log limit or disk reserve')
 e = j/'exit-code'
-if e.exists(): print('exit code:', e.read_text().strip())
+if (j/'setup-failed').exists(): print('state: setup failed; no job was launched')
+elif e.exists(): print('exit code:', e.read_text().strip())
 else:
     try: os.kill(int((j/'pid').read_text()), 0); print('state: running')
     except (ProcessLookupError, ValueError, FileNotFoundError): print('state: unknown; inspect lab job files')
@@ -324,6 +362,23 @@ p = j/'output.log'
 if p.exists():
     with p.open('rb') as f:
         f.seek(0, 2); f.seek(max(0, f.tell()-32768)); sys.stdout.flush(); sys.stdout.buffer.write(f.read())
+'''
+
+
+REMOTE_CLEAN = r'''
+import pathlib, shutil, sys
+job = pathlib.Path.home()/'.local/state/kubellm-development/jobs'/sys.argv[1]
+if not job.is_dir() or job.is_symlink(): raise SystemExit('Unknown job')
+if not (job/'exit-code').is_file() and not (job/'setup-failed').is_file():
+    raise SystemExit('Job is not known to be finished; workspace was preserved')
+for name in ('source', 'transfer'):
+    path = job/name
+    if path.is_symlink(): path.unlink()
+    elif path.exists(): shutil.rmtree(path)
+for name in ('snapshot.tar.gz', 'data.tar'):
+    path = job/name
+    if path.exists() or path.is_symlink(): path.unlink()
+print('Removed job workspace; log and status preserved')
 '''
 
 
@@ -340,11 +395,16 @@ def main():
     run.add_argument('--include', action='append', default=[], help='Include one explicitly selected untracked path')
     run.add_argument('--exclude-untracked', action='append', default=[], help='Explicitly omit one untracked path')
     run.add_argument('--allow-sanitized-data', action='store_true', help='Allow reviewed JSON, Markdown and CSV benchmark data commits')
-    run.add_argument('--without-data', action='store_true', help='Explicitly omit all benchmark data from the lab snapshot')
+    data_options = run.add_mutually_exclusive_group()
+    data_options.add_argument('--with-data', action='store_true', help='Include benchmark data after checking lab capacity')
+    data_options.add_argument('--without-data', action='store_true', help='Omit benchmark data (default)')
+    run.add_argument('--keep-workspace', action='store_true', help='Keep the private lab workspace after the job completes')
     run.add_argument('--committed', action='store_true', help='Validate exact local HEAD in a separate Git checkout')
     run.add_argument('command', help='Shell command to run inside the lab snapshot')
     status = sub.add_parser('status', help='Read the status and latest output of an existing job')
     status.add_argument('job')
+    clean = sub.add_parser('clean', help='Remove a finished job workspace while preserving its status and log')
+    clean.add_argument('job')
     sub.add_parser('check', help='Check whether the lab accepts batch SSH')
     args = parser.parse_args()
     try:
@@ -352,9 +412,9 @@ def main():
             raise RuntimeError('Check GlobalProtect and connect it first. Pass --globalprotect-confirmed only after verifying its Connected state.')
         if args.action == 'run' and args.allow_sanitized_data and not args.committed:
             raise RuntimeError('--allow-sanitized-data requires --committed.')
-        if args.action == 'run' and args.committed and (args.include or args.exclude_untracked or args.without_data):
+        if args.action == 'run' and args.committed and (args.include or args.exclude_untracked):
             raise RuntimeError('Untracked-path options cannot be combined with --committed.')
-        if args.action == 'status' and not JOB_RE.fullmatch(args.job):
+        if args.action in ('status', 'clean') and not JOB_RE.fullmatch(args.job):
             raise RuntimeError('Invalid job ID.')
         ready()
         if args.action == 'check':
@@ -365,9 +425,9 @@ def main():
             command = base64.b64encode(args.command.encode()).decode()
             with tempfile.TemporaryFile() as archive:
                 if args.committed:
-                    make_committed_snapshot(archive, args.allow_sanitized_data)
+                    make_committed_snapshot(archive, args.allow_sanitized_data, args.with_data, args.keep_workspace)
                 else:
-                    make_snapshot(archive, args.include, args.exclude_untracked, not args.without_data)
+                    make_snapshot(archive, args.include, args.exclude_untracked, args.with_data, args.keep_workspace)
                 archive.seek(0)
                 checksum = sha256_stream(archive)
                 archive.seek(0)
@@ -375,9 +435,10 @@ def main():
             if p.returncode:
                 raise RuntimeError(f'Transfer or launch failed. Job {job} may exist on the lab; check its status before retrying.')
         else:
-            p = subprocess.run(ssh_base() + [remote_program(REMOTE_STATUS), args.job], stdin=subprocess.DEVNULL)
+            script = REMOTE_CLEAN if args.action == 'clean' else REMOTE_STATUS
+            p = subprocess.run(ssh_base() + [remote_program(script), args.job], stdin=subprocess.DEVNULL)
             if p.returncode:
-                raise RuntimeError('Could not read job status.')
+                raise RuntimeError('Could not clean job workspace.' if args.action == 'clean' else 'Could not read job status.')
     except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
         print(str(exc), file=sys.stderr)
         return 1
