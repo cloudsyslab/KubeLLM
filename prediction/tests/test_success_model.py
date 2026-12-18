@@ -228,3 +228,14 @@ def test_predictor_rejects_unseen_model_including_constant_artifact():
     with pytest.raises(ValueError, match="absent from training"):
         predictor.predict(unseen)
     assert predictor.predict(frame.iloc[:1]).shape[0] == 1
+
+
+def test_transformer_direct_use_rejects_unseen_model():
+    frame, emb_cols = _synthetic_frame()
+    transformer = PreRunFeatureTransformer(feature_set="response", embedding_columns=emb_cols)
+    transformer.fit(frame)
+    known = frame.iloc[:1].copy()
+    assert transformer.transform(known).shape[0] == 1
+    known["debug_model"] = "model-not-in-training"
+    with pytest.raises(ValueError, match="absent from training"):
+        transformer.transform(known)

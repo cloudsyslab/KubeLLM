@@ -422,7 +422,11 @@ class PreRunFeatureTransformer:
     def transform(self, frame: pd.DataFrame) -> np.ndarray:
         if self.llms_ is None:
             raise RuntimeError("PreRunFeatureTransformer must be fitted before transform")
-        llm_oh = (frame["debug_model"].astype(str).to_numpy()[:, None] == self.llms_).astype(float)
+        candidates = frame["debug_model"].astype(str).to_numpy()
+        unknown = set(candidates) - set(self.llms_)
+        if unknown:
+            raise ValueError("Model candidates absent from training: " + ", ".join(sorted(unknown)))
+        llm_oh = (candidates[:, None] == self.llms_).astype(float)
         blocks: list[np.ndarray] = []
         if self.feature_set in ("response", "combined"):
             assert self.resp_imputer_ is not None
