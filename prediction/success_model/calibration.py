@@ -149,6 +149,7 @@ class CalibratedSuccessModel:
         return clip_proba(est.predict_proba(x)[:, classes.index(1)])
 
     def fit(self, train_df: pd.DataFrame, group_col: str = "test_name") -> "CalibratedSuccessModel":
+        self.known_models_ = tuple(sorted(train_df["debug_model"].astype(str).unique()))
         train_df = train_df.reset_index(drop=True)
         y = train_df["label_success"].astype(int).to_numpy()
         if len(np.unique(y)) < 2:
@@ -174,6 +175,15 @@ class CalibratedSuccessModel:
         return self
 
     def predict_proba(self, frame: pd.DataFrame) -> np.ndarray:
+        known = getattr(self, "known_models_", None)
+        if known is None:
+            tf = getattr(self, "fitted_transformer_", None)
+            known = getattr(tf, "llms_", None)
+        if known is None:
+            raise ValueError("Artifact has no recorded training models; retrain before inference")
+        unknown = set(frame["debug_model"].astype(str)) - set(known)
+        if unknown:
+            raise ValueError("Model candidates absent from training: " + ", ".join(sorted(unknown)))
         raw = self._predict_base(self.fitted_transformer_, self.fitted_estimator_, self.constant_, frame)
         assert self.calibrator_ is not None
         return self.calibrator_.transform(raw)

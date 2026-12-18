@@ -213,3 +213,18 @@ def test_write_report_creates_markdown_in_output_dir(tmp_path: Path):
     report = (tmp_path / "report.md").read_text(encoding="utf-8")
     assert "Model 1 (Success Probability & Calibration)" in report
     assert "model1_reliability.png" in report
+
+
+def test_predictor_rejects_unseen_model_including_constant_artifact():
+    frame, emb_cols = _synthetic_frame()
+    transformer = PreRunFeatureTransformer(feature_set="response", embedding_columns=emb_cols)
+    model = CalibratedSuccessModel(transformer, build_success_estimator("lr"), calibration="none")
+    frame = frame.copy()
+    frame["label_success"] = 1.0
+    model.fit(frame)
+    predictor = SuccessPredictor({"model": model, "embedding_columns": []}, {"crash_policy": "exclude"})
+    unseen = frame.iloc[:1].copy()
+    unseen["debug_model"] = "model-not-in-training"
+    with pytest.raises(ValueError, match="absent from training"):
+        predictor.predict(unseen)
+    assert predictor.predict(frame.iloc[:1]).shape[0] == 1

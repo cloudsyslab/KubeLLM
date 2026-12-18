@@ -1,6 +1,7 @@
 import argparse
 import csv
 import json
+import math
 import re
 import sys
 from pathlib import Path
@@ -232,10 +233,48 @@ def _model_name(summary: Dict[str, Any], config: Dict[str, Any], phase: str) -> 
     return str((config.get(config_key) or {}).get("model") or "")
 
 
+class BenchmarkIntegrityError(ValueError):
+    """A recorded outcome conflicts with its case identity or supporting evidence."""
+
+
+def _validate_case_outcome(case_dir: Path, summary: Dict[str, Any], config: Dict[str, Any]) -> None:
+    """Reject ambiguous case identity and disagreement with recorded Ground Truth."""
+    # Reuse the benchmark parser's bounded terminal-log interpretation.
+    repo = Path(__file__).resolve().parents[1]
+    if str(repo) not in sys.path:
+        sys.path.insert(0, str(repo))
+    from data_analysis.analyze import ground_truth_log_outcome
+
+    if summary.get("test_name") != case_dir.name:
+        raise BenchmarkIntegrityError("test_name_path_mismatch")
+    if config and config.get("test-name") != case_dir.name:
+        raise BenchmarkIntegrityError("effective_config_test_mismatch")
+    gt_path = case_dir / "ground_truth.json"
+    gt = _load_json_object(gt_path) if gt_path.exists() else None
+    if gt and gt.get("test_name") != case_dir.name:
+        raise BenchmarkIntegrityError("ground_truth_test_mismatch")
+    truth = summary.get("ground_truth_passed")
+    if isinstance(truth, bool) and gt and isinstance(gt.get("passed"), bool) and truth != gt["passed"]:
+        raise BenchmarkIntegrityError("ground_truth_outcome_mismatch")
+    log_truth = ground_truth_log_outcome(case_dir / "stdout.log")
+    if isinstance(truth, bool) and log_truth is not None and truth != log_truth:
+        raise BenchmarkIntegrityError("ground_truth_log_outcome_mismatch")
+
+
+def _duration_or_unknown(value: Any) -> Any:
+    """Return recorded nonnegative finite seconds or a blank unknown CSV value."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        value = float(value)
+        if math.isfinite(value) and value >= 0:
+            return value
+    return ""
+
+
 def build_run_row(case_dir: Path, runs_root: Path) -> Dict[str, Any]:
     """Build one feature row from a KubeLLM test-result directory."""
     summary = _load_json_object(case_dir / "summary.json")
     config = _load_json_object(case_dir / "config_effective.json")
+    _validate_case_outcome(case_dir, summary, config)
 
     response_artifact = case_dir / "knowledge_response.md"
     if response_artifact.is_file():
@@ -276,7 +315,7 @@ def build_run_row(case_dir: Path, runs_root: Path) -> Dict[str, Any]:
         "api_model": _model_name(summary, config, "api"),
         "debug_model": _model_name(summary, config, "debug"),
         "verification_model": _model_name(summary, config, "verification"),
-        "duration_s": float(summary.get("duration_s") or 0),
+        "duration_s": _duration_or_unknown(summary.get("duration_s")),
         **features,
     }
 
@@ -325,6 +364,8 @@ def export_run_features(
         case_dir = summary_path.parent
         try:
             row = build_run_row(case_dir, runs_root)
+        except BenchmarkIntegrityError:
+            raise
         except Exception as exc:
             if strict:
                 raise

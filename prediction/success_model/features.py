@@ -49,7 +49,9 @@ def _parse_validated_runs(data_dir: Path) -> pd.DataFrame:
     records, findings = parse_benchmark_runs(data_dir.resolve())
     if findings.empty:
         return records
-    conflicts = {"ground_truth_outcome_mismatch", "ground_truth_log_outcome_mismatch"}
+    conflicts = {"ground_truth_outcome_mismatch", "ground_truth_log_outcome_mismatch",
+                 "ground_truth_test_mismatch", "test_name_path_mismatch",
+                 "effective_config_test_mismatch"}
     conflict_rows = findings[findings["code"].isin(conflicts)]
     if not conflict_rows.empty:
         counts = conflict_rows["code"].value_counts().sort_index()
