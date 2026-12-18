@@ -239,3 +239,35 @@ def test_transformer_direct_use_rejects_unseen_model():
     known["debug_model"] = "model-not-in-training"
     with pytest.raises(ValueError, match="absent from training"):
         transformer.transform(known)
+
+
+def test_single_class_fold_rejects_unseen_model():
+    from prediction.success_model.evaluate import _fit_predict_binary
+
+    frame, emb_cols = _synthetic_frame()
+    train = frame.iloc[:30].copy()
+    train["label_success"] = 1.0
+    test = frame.iloc[30:31].copy()
+    test["debug_model"] = "model-not-in-training"
+    with pytest.raises(ValueError, match="absent from training"):
+        _fit_predict_binary("lr", "response", emb_cols, 5, 0.3, train, test, 1)
+
+
+def test_fold_baseline_rejects_unseen_model():
+    from prediction.success_model.evaluate import _run_model1_fold
+
+    frame, emb_cols = _synthetic_frame()
+    frame.loc[60, "debug_model"] = "model-not-in-training"
+    task = {"train_idx": list(range(60)), "test_idx": [60],
+            "group_column": "test_name", "meta": {}}
+    with pytest.raises(ValueError, match="absent from training"):
+        _run_model1_fold(task, frame, emb_cols, 1)
+
+
+def test_calibration_constant_fold_checks_candidate_coverage():
+    frame, emb_cols = _synthetic_frame()
+    transformer = PreRunFeatureTransformer(feature_set="response", embedding_columns=emb_cols).fit(frame)
+    unseen = frame.iloc[:1].copy()
+    unseen["debug_model"] = "model-not-in-training"
+    with pytest.raises(ValueError, match="absent from training"):
+        CalibratedSuccessModel._predict_base(transformer, None, 1.0, unseen)

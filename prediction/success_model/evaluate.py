@@ -64,6 +64,10 @@ def _fit_predict_binary(
     test_df: pd.DataFrame,
     seed: int,
 ) -> np.ndarray:
+    known = set(train_df["debug_model"].astype(str))
+    unknown = set(test_df["debug_model"].astype(str)) - known
+    if unknown:
+        raise ValueError("Model candidates absent from training: " + ", ".join(sorted(unknown)))
     y = train_df["label_success"].astype(int).to_numpy()
     if len(np.unique(y)) < 2:
         return clip_proba(np.full(len(test_df), float(np.mean(y))))
@@ -96,9 +100,12 @@ def _run_model1_fold(task: dict, frame: pd.DataFrame, emb_cols: list[str], seed:
         "actual": y_test.astype(float),
     }
 
-    # Baseline: per-LLM training success rate
+    # Baseline: per-LLM training success rate. Missing models are unsupported.
     rates = train.groupby("debug_model")["label_success"].mean()
-    p_base = clip_proba(test["debug_model"].map(rates).fillna(float(np.mean(y_train))).to_numpy())
+    unknown = set(test["debug_model"].astype(str)) - set(rates.index.astype(str))
+    if unknown:
+        raise ValueError("Model candidates absent from training: " + ", ".join(sorted(unknown)))
+    p_base = clip_proba(test["debug_model"].map(rates).to_numpy())
     records.append(pd.DataFrame({**meta_cols, "model": "llm_success_rate", "calibration": "none", "predicted": p_base}))
 
     # Evaluate each LR / RF spec with inner grouped CV selection + inner OOF calibration

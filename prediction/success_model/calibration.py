@@ -142,9 +142,13 @@ class CalibratedSuccessModel:
 
     @staticmethod
     def _predict_base(tf, est, constant: float | None, frame: pd.DataFrame) -> np.ndarray:
+        # Fitted fold transformers check candidate coverage even when the fold
+        # classifier falls back to a constant value.
+        x = tf.transform(frame) if tf is not None else None
         if constant is not None or est is None:
             return clip_proba(np.full(len(frame), 0.5 if constant is None else constant))
-        x = tf.transform(frame)
+        if x is None:
+            raise ValueError("Fitted transformer is unavailable")
         classes = list(est.classes_)
         return clip_proba(est.predict_proba(x)[:, classes.index(1)])
 
