@@ -87,7 +87,7 @@ def ground_truth_log_outcome(path: Path) -> bool | None:
     return None if not match else match.group(1).upper() == "PASSED"
 
 
-def iter_run_dirs(data: Path) -> Iterable[tuple[Path, Path, Path]]:
+def iter_run_dirs(data: Path, *, include_archived: bool = False) -> Iterable[tuple[Path, Path, Path]]:
     """Find run configs recursively, including directory symlinks, without cycles.
 
     A data root may contain configuration directories, or itself be one
@@ -99,6 +99,8 @@ def iter_run_dirs(data: Path) -> Iterable[tuple[Path, Path, Path]]:
     # directory. Treat it as the run instead of guessing that its parent is a
     # configuration and attempting to trim the input path from its parent.
     direct_config = data / "run_config.json"
+    if include_archived and not direct_config.is_file():
+        direct_config = data / "run_config.archived.json"
     if direct_config.is_file():
         yield data, data, direct_config
         return
@@ -112,6 +114,8 @@ def iter_run_dirs(data: Path) -> Iterable[tuple[Path, Path, Path]]:
             key=lambda path: path.name,
         ):
             config_path = run_dir / "run_config.json"
+            if include_archived and not config_path.is_file():
+                config_path = run_dir / "run_config.archived.json"
             if config_path.is_file():
                 yield data, run_dir, config_path
         return
@@ -134,6 +138,8 @@ def iter_run_dirs(data: Path) -> Iterable[tuple[Path, Path, Path]]:
         except OSError:
             continue
         config_path = directory / "run_config.json"
+        if include_archived and not config_path.is_file():
+            config_path = directory / "run_config.archived.json"
         if config_path.is_file():
             config_paths.append(config_path)
         pending.extend(reversed([child for child in children if child.is_dir()]))
@@ -152,19 +158,19 @@ def iter_run_dirs(data: Path) -> Iterable[tuple[Path, Path, Path]]:
 
 
 def validate_aggregate(aggregate: dict[str, Any] | None, records: list[dict[str, Any]], run_dir: Path,
-                       issues: list[dict[str, str]]) -> None:
+                       issues: list[dict[str, str]], *, archived: bool = False) -> None:
     if aggregate is None:
         issues.append(issue("error", "missing_aggregate", run_dir / "aggregate.json", "Required suite summary is absent"))
         return
-    if aggregate.get("total_tests") != len(records):
+    if (not archived or "total_tests" in aggregate) and aggregate.get("total_tests") != len(records):
         issues.append(issue("error", "aggregate_total_tests_mismatch", run_dir / "aggregate.json",
                             f"aggregate={aggregate.get('total_tests')!r}, parsed={len(records)}"))
     known = [r for r in records if r["ground_truth_passed"] is not None]
     passed = sum(r["ground_truth_passed"] is True for r in known)
-    if aggregate.get("ground_truth_passed") != passed:
+    if (not archived or "ground_truth_passed" in aggregate) and aggregate.get("ground_truth_passed") != passed:
         issues.append(issue("error", "aggregate_ground_truth_count_mismatch", run_dir / "aggregate.json",
                             f"aggregate={aggregate.get('ground_truth_passed')!r}, parsed={passed}"))
-    if aggregate.get("passed") != sum(r["status"] == "PASS" for r in records):
+    if (not archived or "passed" in aggregate) and aggregate.get("passed") != sum(r["status"] == "PASS" for r in records):
         issues.append(issue("error", "aggregate_status_count_mismatch", run_dir / "aggregate.json", "PASS count differs"))
     for aggregate_field, record_field, tolerance in (("total_duration_s", "duration_s", 0.02), ("total_cost", "total_cost", 0.0002), ("total_tokens", "total_tokens", 0.5)):
         values = [r.get(record_field) for r in records]
@@ -175,13 +181,14 @@ def validate_aggregate(aggregate: dict[str, Any] | None, records: list[dict[str,
                                     f"{aggregate_field}={aggregate[aggregate_field]!r}, parsed={observed:.6g}"))
 
 
-def parse(data: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
+def parse(data: Path, *, include_archived: bool = False) -> tuple[pd.DataFrame, pd.DataFrame]:
     records: list[dict[str, Any]] = []
     issues: list[dict[str, str]] = []
     seen: set[tuple[str, str, str]] = set()
     run_count = 0
-    for config_dir, run_dir, run_config_path in iter_run_dirs(data):
+    for config_dir, run_dir, run_config_path in iter_run_dirs(data, include_archived=include_archived):
         run_count += 1
+        archived = run_config_path.name == "run_config.archived.json"
         run_cfg = load_json(run_config_path, issues)
         aggregate_path = run_dir / "aggregate.json"
         aggregate = load_json(aggregate_path, issues) if aggregate_path.exists() else None
@@ -193,8 +200,11 @@ def parse(data: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
         run_records: list[dict[str, Any]] = []
         for case_dir in sorted(case_dirs):
             for filename in REQUIRED_CASE_FILES:
+                if archived and filename == "verification_report.txt":
+                    continue  # The exporter intentionally omits verifier prose.
                 if not (case_dir / filename).exists():
-                    issues.append(issue("error", "missing_required_artifact", case_dir / filename, "Case is incomplete"))
+                    severity = "warning" if archived else "error"
+                    issues.append(issue(severity, "missing_required_artifact", case_dir / filename, "Case artifact is unavailable"))
             summary_path, gt_path = case_dir / "summary.json", case_dir / "ground_truth.json"
             effective_path, meta_path = case_dir / "config_effective.json", case_dir / "verification_report.meta.json"
             summary = load_json(summary_path, issues) if summary_path.exists() else None
@@ -210,18 +220,20 @@ def parse(data: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
                 continue
             seen.add(key)
             for field in ("test_name", "status", "verified", "ground_truth_passed", "duration_s", "metrics"):
-                if field not in summary:
-                    issues.append(issue("error", "missing_summary_field", summary_path, field))
-            if summary.get("test_name") != case_dir.name:
+                if field not in summary and not (archived and field == "test_name"):
+                    issues.append(issue("warning" if archived else "error", "missing_summary_field", summary_path, field))
+            if (not archived or "test_name" in summary) and summary.get("test_name") != case_dir.name:
                 issues.append(issue("error", "test_name_path_mismatch", case_dir, f"summary={summary.get('test_name')!r}"))
             if expected and case_dir.name not in expected:
                 issues.append(issue("warning", "unexpected_test_case", case_dir, "Not listed in run_config.json"))
-            if effective and effective.get("test-name") != case_dir.name:
+            if effective and (not archived or "test-name" in effective) and effective.get("test-name") != case_dir.name:
                 issues.append(issue("error", "effective_config_test_mismatch", case_dir, f"config={effective.get('test-name')!r}"))
-            if gt and gt.get("test_name") != case_dir.name:
+            if gt and (not archived or "test_name" in gt) and gt.get("test_name") != case_dir.name:
                 issues.append(issue("error", "ground_truth_test_mismatch", case_dir, f"ground_truth={gt.get('test_name')!r}"))
-            truth = boolean(summary.get("ground_truth_passed"), "ground_truth_passed", summary_path, issues)
-            verified = boolean(summary.get("verified"), "verified", summary_path, issues)
+            truth = (None if archived and summary.get("ground_truth_passed") is None else
+                     boolean(summary.get("ground_truth_passed"), "ground_truth_passed", summary_path, issues))
+            verified = (None if archived and summary.get("verified") is None else
+                        boolean(summary.get("verified"), "verified", summary_path, issues))
             if gt and isinstance(gt.get("passed"), bool) and truth is not None and truth != gt["passed"]:
                 issues.append(issue("error", "ground_truth_outcome_mismatch", case_dir, "summary and ground_truth.json disagree"))
             log_truth = ground_truth_log_outcome(case_dir / "stdout.log")
@@ -262,7 +274,7 @@ def parse(data: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
             rec["total_tokens"] = sum(token_values) if all(value is not None for value in token_values) else None
             rec["total_cost"] = sum(cost_values) if all(value is not None for value in cost_values) else None
             run_records.append(rec); records.append(rec)
-        validate_aggregate(aggregate, run_records, run_dir, issues)
+        validate_aggregate(aggregate, run_records, run_dir, issues, archived=archived)
     if not run_count:
         issues.append(issue("error", "no_run_config_found", data, "No run_config.json files found recursively"))
     return pd.DataFrame(records), pd.DataFrame(issues, columns=["severity", "code", "path", "detail"])

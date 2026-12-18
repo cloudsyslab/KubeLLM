@@ -48,7 +48,7 @@ def safe_token(value: Any) -> str | None:
 
 def condition_for(run_dir: Path, frame: pd.DataFrame) -> tuple[str, ...]:
     row = frame.iloc[0] if not frame.empty else None
-    config = read_json(run_dir / "run_config.json") or {}
+    config = read_json(run_dir / "run_config.json") or read_json(run_dir / "run_config.archived.json") or {}
     provenance = read_json(run_dir / "provenance.json") or read_json(run_dir / "provenance.archived.json") or {}
     commit = provenance.get("git_commit")
     commit = commit if isinstance(commit, str) and HASH.fullmatch(commit) else "unrecorded"
@@ -73,7 +73,7 @@ def condition_for(run_dir: Path, frame: pd.DataFrame) -> tuple[str, ...]:
 
 def expected_cases(root: Path) -> dict[Path, list[str]]:
     result = {}
-    for _, run_dir, config_path in iter_run_dirs(root):
+    for _, run_dir, config_path in iter_run_dirs(root, include_archived=True):
         config = read_json(config_path) or {}
         names = config.get("test_names")
         result[run_dir.resolve()] = sorted(
@@ -614,7 +614,7 @@ def main() -> int:
     root = args.input.resolve()
     if not root.is_dir():
         cli.error("input must be an existing directory")
-    records, issues = parse(root)
+    records, issues = parse(root, include_archived=True)
     if records.empty:
         cli.error("no case summaries were found; there is no recorded benchmark outcome to summarize")
     manifests = expected_cases(root)

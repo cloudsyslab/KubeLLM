@@ -45,3 +45,5 @@ comparison and does not establish predictor quality or generalization.
 
 - [model-router-paired-v2-r1-2026-11-28](exploratory/model-router-paired-v2-r1-2026-11-28/) — 405 frozen-plan DebugAgent attempts across 27 cases and 15 models; 131 final Ground Truth outcomes are unknown.
 - [model-calibration-2026-11-28](exploratory/model-calibration-2026-11-28/) — 198 sandbox calibration attempts across 11 model tags; measures designed probes, not Kubernetes repair.
+
+The [operator-campaign-2026-12-05-a49cbebe](exploratory/operator-campaign-2026-12-05-a49cbebe/README.md) operator campaign is an exploratory, sanitized evidence pack; it does not change the canonical benchmark dataset.
