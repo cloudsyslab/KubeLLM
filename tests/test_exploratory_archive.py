@@ -125,3 +125,59 @@ def test_inspector_projects_ground_truth_and_verification_without_free_text(tmp_
     assert "PRIVATE" not in serialized
     assert "service_ready" in serialized
     assert "verification_report.meta.json" in inspected["allowed_names"]
+
+
+def test_archived_runs_require_explicit_opt_in_and_preserve_unknowns(tmp_path):
+    source = fixture(tmp_path)
+    destination = tmp_path / "export" / "run"
+    archive.archive_run(source, destination, {"gpt-5-mini"})
+    assert list(analyze.iter_run_dirs(destination.parent)) == []
+    records, issues = analyze.parse(destination.parent, include_archived=True)
+    assert len(records) == 1
+    assert records.iloc[0]["ground_truth_passed"] == False
+    assert records.iloc[0]["verified"] is None
+    assert records.iloc[0]["total_cost"] is None
+    assert "test_name_path_mismatch" not in set(issues.code)
+    assert "ground_truth_test_mismatch" not in set(issues.code)
+    assert "effective_config_test_mismatch" not in set(issues.code)
+    assert "missing_required_artifact" not in set(issues.loc[issues.path.str.endswith("verification_report.txt"), "code"])
+
+    summary_path = destination / "wrong_port" / "summary.json"
+    summary = json.loads(summary_path.read_text())
+    summary.pop("ground_truth_passed")
+    summary_path.write_text(json.dumps(summary))
+    records, _ = analyze.parse(destination.parent, include_archived=True)
+    assert records.iloc[0]["ground_truth_passed"] is None
+
+
+def test_archive_detects_conflicting_ground_truth(tmp_path):
+    source = fixture(tmp_path)
+    destination = tmp_path / "export" / "run"
+    archive.archive_run(source, destination, {"gpt-5-mini"})
+    gt_path = destination / "wrong_port" / "ground_truth.json"
+    gt = json.loads(gt_path.read_text())
+    gt["passed"] = True
+    gt_path.write_text(json.dumps(gt))
+    _, issues = analyze.parse(destination.parent, include_archived=True)
+    assert "ground_truth_outcome_mismatch" in set(issues.code)
+
+
+def test_reporter_summarizes_sanitized_export_without_raw_prose(tmp_path):
+    import subprocess
+    import sys
+
+    source = fixture(tmp_path)
+    destination = tmp_path / "export" / "run"
+    archive.archive_run(source, destination, {"gpt-5-mini"})
+    out = tmp_path / "report.md"
+    reporter = ROOT / ".agents/skills/kubellm-benchmarks/scripts/summarize_run.py"
+    result = subprocess.run([sys.executable, str(reporter), str(destination.parent), "--output", str(out)],
+                            text=True, capture_output=True, check=False)
+    assert result.returncode == 0, result.stderr
+    text = out.read_text()
+    assert "Ground-Truth successes: 0/1" in text
+    assert "Ground Truth unavailable: 0" in text
+    assert "Missing verifier verdicts: 1" in text
+    assert "PRIVATE" not in text
+    assert "missing_required_artifact" not in text or "verification_report.txt" not in text
+    assert list(analyze.iter_run_dirs(destination.parent)) == []

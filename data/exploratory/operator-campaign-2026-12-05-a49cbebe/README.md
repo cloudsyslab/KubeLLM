@@ -14,3 +14,5 @@ Private KubeLLM operator campaign exported as an exploratory evidence pack.
 Each attempt is stored under its technique as a sanitized structured projection. This exploratory pack is excluded from canonical analysis by the `run_config.archived.json` marker.
 
 Raw logs, progress traces, prompts, generated commands, free-form results, endpoints, credentials, and private lane details were excluded by `scripts/archive_exploratory_run.py`.
+
+See the [benchmark summary](reports/benchmark_summary.md) for outcome denominators, recorded cost and limits.
