@@ -429,3 +429,32 @@ def test_remote_limits_logs_and_records_truncation(tmp_path):
     status = subprocess.run([sys.executable, '-c', bridge.REMOTE_STATUS, job],
                             capture_output=True, text=True, env=dict(os.environ, HOME=str(tmp_path)))
     assert 'output: truncated' in status.stdout
+
+
+def test_status_shows_output_before_job_finishes(tmp_path):
+    import base64
+    import hashlib
+    import json
+    import subprocess
+    import time
+    job = '4' * 32
+    archive = _remote_archive({'.kubellm-snapshot.json': json.dumps({'mode': 'working', 'with_data': False}).encode()})
+    command = base64.b64encode(b'printf started; sleep 3; printf done').decode()
+    env = dict(os.environ, HOME=str(tmp_path))
+    result = subprocess.run([sys.executable, '-c', bridge.REMOTE_RUN, job, command, hashlib.sha256(archive).hexdigest()],
+                            input=archive, capture_output=True, env=env)
+    assert result.returncode == 0, result.stderr
+    directory = tmp_path / '.local/state/kubellm-development/jobs' / job
+    for _ in range(100):
+        if (directory / 'output.log').read_text() == 'started': break
+        time.sleep(.02)
+    assert (directory / 'output.log').read_text() == 'started'
+    assert not (directory / 'exit-code').exists()
+    status = subprocess.run([sys.executable, '-c', bridge.REMOTE_STATUS, job], env=env, capture_output=True, text=True)
+    assert status.returncode == 0
+    assert 'state: running' in status.stdout
+    assert 'started' in status.stdout
+    for _ in range(200):
+        if (directory / 'exit-code').exists(): break
+        time.sleep(.02)
+    assert (directory / 'exit-code').read_text().strip() == '0'
